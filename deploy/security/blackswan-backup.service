@@ -1,0 +1,16 @@
+[Unit]
+Description=BlackSwan external encrypted snapshot and restore checks
+After=network-online.target
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=/etc/blackswan/backup.env
+Environment=RESTIC_CACHE_DIR=/var/cache/blackswan-restic
+CacheDirectory=blackswan-restic
+StateDirectory=blackswan-health
+StateDirectoryMode=0711
+ExecStart=/opt/blackswan-ops/backup.sh
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true

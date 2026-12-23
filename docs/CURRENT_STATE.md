@@ -1,0 +1,4 @@
+# State | 23 Dec 2026
+Handover reports hosted and Windows 5.6.5, mandatory for everyone. Latest reviewed local import: v5.6.5 (git rev-parse v5.6.5^{commit}). No remote approval yet. Handover candidate 9aa90a57dff3d490475ebe46a2f7499d4e4cf0f3 is provenance only. No .git history in supplied folder.
+Branches: main stable, develop integration, feature/app/collaboration-test awaiting peer verification. No 5.6.6 work. No active failure reported. Last report: one upgraded, one pending. Verify second PC, staff approval and non-remembered session behavior separately. No republish.
+Changes: staff device approval, owner MFA retained, release dialog confirmation, after-update session handling. See ARCHITECTURE.md and API_CONTRACTS.md. Production handover supersedes candidate status in 565.txt, older START_HERE and legacy setup advice. After acceptance record commit, open PRs, changes and next checks here.

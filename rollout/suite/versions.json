@@ -1,0 +1,44 @@
+{
+  "5.5": {
+    "brand.png": "1bd5ef59a7c5bb89f8abea01487c48a251f4bad35c38642e95ac647bacc54db2",
+    "dashboard.mjs": "6f59c88dd886230d57c7afaf702c780b82ac3884cf26121ab718a83ea4c93a52",
+    "restore.mjs": "ee2500eb4b181f7af47774b4f7c50e3ae53c91fd6a9cf5bb04bb0b604b967f6f",
+    "app.mjs": "eb59b96136154e9879a9263077eda4fcefeef6602928fad09a8d44db9efd50fc"
+  },
+  "5.6.0": {
+    "updates.mjs": "eef054b866c7b2160e185759175994cd57783b820f0435a99ed6e73ebebb12c4",
+    "client.mjs": "a40e1ba7e048b73fee6a83c5561644901f849f902f6a686b456cda176ec4f02a",
+    "brand.png": "1bd5ef59a7c5bb89f8abea01487c48a251f4bad35c38642e95ac647bacc54db2",
+    "dashboard.mjs": "d7ce6640efe3624cdb1d78db2ce29f1fb9fc5bc3b5ea1d7d382fe3863da8109a",
+    "restore.mjs": "ee2500eb4b181f7af47774b4f7c50e3ae53c91fd6a9cf5bb04bb0b604b967f6f",
+    "app.mjs": "ab6483508ad1d72adc997f1c1a5236d1e1902c4c1e90434707f7ee446663dbe0",
+    "trust.mjs": "5b9f4517c31bb81aad702d1e68a0f842bb8b2539f85a3fea3536e01d0a8a5f0a"
+  },
+  "5.6.1": {
+    "updates.mjs": "f2d03f93ef664ded28fd70fec4d3b2713e100224b8ca65f73fc7eafaabdda934",
+    "client.mjs": "a40e1ba7e048b73fee6a83c5561644901f849f902f6a686b456cda176ec4f02a",
+    "brand.png": "1bd5ef59a7c5bb89f8abea01487c48a251f4bad35c38642e95ac647bacc54db2",
+    "dashboard.mjs": "eebf61b79635ccc9699411086739875b72ec125abe7318ab6961e2e2f4786a91",
+    "restore.mjs": "ee2500eb4b181f7af47774b4f7c50e3ae53c91fd6a9cf5bb04bb0b604b967f6f",
+    "app.mjs": "2e7880b7cfb19c79296a7f3807486385a7842eb59e97ad23846248c15ad82503",
+    "trust.mjs": "5b9f4517c31bb81aad702d1e68a0f842bb8b2539f85a3fea3536e01d0a8a5f0a"
+  },
+  "5.6.3": {
+    "updates.mjs": "e76a76fd4b59ff8c289c3d87b83dafcbacc4e6cf88dfd22552ab2f6211917273",
+    "client.mjs": "da6babcc975b3b012c347428360302e0d84ce221a7f7d20cad686f176e558a49",
+    "brand.png": "1bd5ef59a7c5bb89f8abea01487c48a251f4bad35c38642e95ac647bacc54db2",
+    "dashboard.mjs": "d53d8fb2316bb9de761dc336d13e662387d0f24f6f5bd67a4d3f2bcef025f348",
+    "restore.mjs": "ee2500eb4b181f7af47774b4f7c50e3ae53c91fd6a9cf5bb04bb0b604b967f6f",
+    "app.mjs": "e3e6441b37e41e18312adcfafca41c3bb2f15c2ec5d54e8d655962489f698c8c",
+    "trust.mjs": "5b9f4517c31bb81aad702d1e68a0f842bb8b2539f85a3fea3536e01d0a8a5f0a"
+  },
+  "5.6.5": {
+    "updates.mjs": "17eda303b58bea1526b1c7783e4831ef9c98d5bd88d0340506d1dcc39ea0a2f8",
+    "client.mjs": "da6babcc975b3b012c347428360302e0d84ce221a7f7d20cad686f176e558a49",
+    "brand.png": "1bd5ef59a7c5bb89f8abea01487c48a251f4bad35c38642e95ac647bacc54db2",
+    "dashboard.mjs": "d53d8fb2316bb9de761dc336d13e662387d0f24f6f5bd67a4d3f2bcef025f348",
+    "restore.mjs": "ee2500eb4b181f7af47774b4f7c50e3ae53c91fd6a9cf5bb04bb0b604b967f6f",
+    "app.mjs": "bdc4443786fc48ff02297dad42ed597acfb162b1db276ec44c675eaba0806336",
+    "trust.mjs": "5b9f4517c31bb81aad702d1e68a0f842bb8b2539f85a3fea3536e01d0a8a5f0a"
+  }
+}

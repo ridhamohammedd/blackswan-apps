@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up the most recent BlackSwan snapshot daily
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target

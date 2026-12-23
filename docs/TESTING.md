@@ -1,0 +1,5 @@
+# Development and Codex environment
+Use a private branch without production access or secrets. Node 24.24.0, built-ins. Run node tests/smoke.mjs from root with synthetic fixtures. Check role boundaries, client isolation, session and stale form rejection for UI changes.
+For full suite use Linux with Python 3, Playwright Chromium, Mono, mcs, and CHROME_BIN pointing at Chromium. Run bash rollout/suite/test.sh in an isolated disposable clone. For Windows use x64 VM, .NET Framework 4.x, WebView2, PowerShell 7 and Node 24. pwsh -File tools/build.ps1 -Version 5.6.5 builds baseline templates only. Do not publish them.
+Before full builds run node tools/restore-inputs.mjs PATH_TO_EXTRACTED_PRIVATE_MASTER_565. Obtain inputs via owner-controlled private storage. Hashes come from docs/ORIGINAL_565_SHA256.txt, which describes the original package only. No LFS required. Keep the old release EXE for tests only. Legacy Prepare-Installer and templates intentionally excluded. Never import the Owner kit.
+No automatic CI or live integrations. Record results and limits in the PR.

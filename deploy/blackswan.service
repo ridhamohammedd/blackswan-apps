@@ -1,0 +1,30 @@
+[Unit]
+Description=BlackSwan Team 5.6
+After=network.target
+
+[Service]
+User=blackswan
+Group=blackswan
+WorkingDirectory=/var/lib/blackswan
+Environment=BLACKSWAN_PUBLIC_URL=https://app.blackswansystem.tech
+Environment=BLACKSWAN_UPDATE_PUBLIC_KEY=/etc/blackswan/update-public.pem
+EnvironmentFile=/etc/blackswan.env
+ExecStart=/usr/local/bin/node /opt/blackswan/app.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/blackswan
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,92 @@
+BlackSwan WhatsApp Marketing | 5.6.5 | 23 December 2026
+Private developer handover and owner deployment instructions
+
+Last reported production baseline
+Hostinger 5.6.3 at https://app.blackswansystem.tech with Node 24, SQLite, systemd and Caddy. Desktop 5.6.4 mandatory for everyone, two reported updated, zero pending and zero failed. One real pilot completed automatic download and restart from 5.6.3. The previous server comparison passed 16 tables. No live access, change, signing or publication performed for this candidate.
+Base commit 8ca6aad19bf1e1685b8cb89282323d66756a02af. See docs/History563564.txt for the earlier incidents, resolutions and archive. Do not replay historical commands.
+
+Hosted changes | server/app.mjs and server/updates.mjs
+* The hosted owner still uses password and Google Authenticator. Employees and admins enter credentials and request approval on each new browser or desktop profile. The owner checks the reference in Security Center and approves it. Staff sign in again after approval. Approved devices remain approved until revoked. This deliberately removes the staff TOTP layer. A compromised password on an approved PC therefore presents more risk. Revoke lost devices promptly. Existing staff factor records stay dormant. Do not reset existing approvals during deployment.
+* One dialog opens after Publish, Withdraw or Rollback. It summarizes the action and clears the field on close. The owner enters a fresh code. An explicitly authorized admin re-enters their password with throttling and permission recheck. Ordinary admins and employees cannot publish. Offline rollback authorization still applies. This supersedes earlier instructions for staff MFA and admin release codes.
+* Login text, caret and autofill are black. Fixed new device report throttling to count unknown device IDs. No schema, data migration, public key or rate setting changes.
+* Earlier issues included stale or reused codes and duplicate visible fields. The old code rejection cause was never established. Owner time-based checks still reject expired or previously used codes. Wait for a new code before retrying. Never send codes or private keys in chat.
+
+Windows changes | embedded server/app.mjs, desktop/Desktop.cs and installer/Setup.cs
+* The 5.6.5 desktop recognizes the updater's existing BS_NEW and BS_BOOT_ID restart signal. The hosted bridge separates the local port from the routing hint. /resume?afterUpdate=1 accepts an existing valid cookie and approved device, keeping current client access if still permitted. This marker authenticates nobody. No new password storage, session expiry extension or automatic login after revocation. Ordinary reopen with Remember this PC off still signs out. If the WebView discarded the temporary cookie when the process closed, reauthentication is necessary. Enable Remember this PC on trusted employee PCs before the pilot for durable sessions. Already signed-out users must log in once.
+* Deploy hosted code first. Hosted UI and access policy apply after refresh. Publish the signed Windows payload separately for the startup behavior. No future EXE needed for purely hosted changes.
+
+Isolated QA
+Node 24, Python 3, Playwright Chromium, Linux and Mono. From extracted Master root with mcs and mono on PATH
+  sha256sum -c SHA256SUMS.txt
+  export CHROME_BIN=/absolute/path/to/chromium
+  bash rollout/suite/test.sh
+  python3 rollout/windows565/pack.py build/suite/5.6.5 ../PrivateOwner565
+Windows native build alternative in an isolated Windows x64 VM with PowerShell 7, Node 24 and .NET Framework
+  pwsh -File .\tools\build.ps1 -Version 5.6.5
+Use the supplied kit for distribution preparation. Never sign two different builds under one version. Ignore legacy root templates and setup scripts.
+
+The suite passed with isolated test keys and synthetic fixtures. Tests cover staff approval, owner enrollment, publisher permissions, password confirmation, reused code rejection, CSRF, cancel and resubmit, computed login text color, restart routing, supplied valid session vs ordinary reopen, revoked access, lists and suppression, targeted rollout, signed update validation, interrupted and corrupt downloads, simulated failed launch recovery, rollback, browser startup and progress, portable installer checks and simulated 5.5 upgrade. The startup test initially used the target as its own baseline, which correctly produced no offer. Retested with a reconstructed 5.6.4 baseline. The staging rehearsal used simulated systemd and temporary paths. All 18 compared tables matched. A separate disposable kit copy with a synthetic fingerprint and matching test input manifest produced both verified EXEs. The delivered kit retains the existing production public fingerprint.
+No native Windows installation, real WebView2 persistence, production signing, live VPS checks or live WhatsApp sends were performed. Run a pilot before wider rollout.
+
+Owner procedure | hosted upgrade from 5.6.3 only
+Extract BlackSwan_Hostinger_565.zip. Run one command at a time. Stop if any check fails.
+Confirm no active campaigns, uploads or staff changes. Schedule downtime. Take
+a new VPS snapshot. Keep a second SSH session open. Stop at any unexpected
+result. These commands assume the previous installation layout. The runbook
+uses the existing public key on the VPS. Never transfer the private key.
+Windows PowerShell from the parent directory of Hostinger. Substitute the
+private connection details supplied by the owner.
+  $vps = Read-Host "Enter the owner-confirmed SSH destination (user@host)"
+  Test-Path .\Hostinger\upgrade.py
+  ssh $vps "mkdir -m 700 /root/bs565"
+  scp -r .\Hostinger "$($vps):/root/bs565/"
+VPS as root
+  cd /root/bs565/Hostinger
+  sha256sum -c SHA256SUMS.txt
+  cp /etc/blackswan/update-public.pem .
+  python3 -I upgrade.py check
+Require recognized 5.6.3, PASS and public PEM SHA256
+c2f0a544d9e02bda1d9ba82a0873cd2a0f53d6031f2fb1e1d08215f70ab67c3f.
+  systemctl stop blackswan
+  python3 -I upgrade.py backup
+  export GPG_TTY=$(tty)
+  set -o pipefail
+  umask 077
+  tar -C /var/backups -cf - blackswan-before-565 | gpg --symmetric --cipher-algo AES256 --output /root/Before565.tar.gpg
+  gpg --no-symkey-cache --decrypt /root/Before565.tar.gpg | tar -tf - >/dev/null && echo VERIFIED
+  sha256sum /root/Before565.tar.gpg
+Keep the passphrase separate. Require VERIFIED. In PowerShell
+  $dest = "$env:USERPROFILE\Downloads\Before565.tar.gpg"
+  scp "$($vps):/root/Before565.tar.gpg" "$dest"
+  Get-FileHash -LiteralPath $dest -Algorithm SHA256
+Match the full hash. Secure the encrypted copy offsite. Only after approval and
+backup comparison, on the VPS
+  cd /root/bs565/Hostinger
+  python3 -I upgrade.py apply
+Enter APPLY-565 when prompted. Require Code switched.
+  systemctl start blackswan
+  systemctl is-active blackswan caddy
+  sleep 15
+  python3 -I upgrade.py verify
+Require both active and all compared tables matching. Inspect logs locally if
+needed with journalctl -u blackswan -n 40 --no-pager. Never paste credentials.
+Verify owner login, existing clients, lists and permissions at
+https://app.blackswansystem.tech before publication.
+
+Owner procedure | signed Windows rollout
+1. Extract BlackSwan_Owner_565.zip on the offline signing PC. Open Owner565 and run Build-565.cmd. Enter D:\signing or the actual original folder containing both PEM files. Check the public fingerprint above. Keep that directory offline.
+2. From Ready-5.6.5 upload only Update-Center\BlackSwanTeam-5.6.5.exe in Management Suite > Update Center. Enter 5.6.5. Suggested notes are "Clearer sign-in, simpler staff approval and improved session handling after updates." Validate. Choose Selected devices only and explicitly check a single 5.6.4 test PC. Choose Mandatory. Click Publish Update and confirm the version and scope in the dialog.
+3. Use a test staff account with approved access on that PC. Reopen via its installed shortcut. Confirm download, restart, 5.6.5, expected user, correct client, retained remembered session and one successful device report. Confirm the excluded PC stays on 5.6.4. Check sign-out, pending approval in a new browser, revocation and owner MFA. Separately test with Remember off and record whether Windows retained the session cookie. Do not send messages.
+4. Once approved, select Everyone including older apps, Mandatory, Publish Update and confirm with a new code. Refresh and verify Published / All. Monitor failed reports. Give only Employees\BlackSwan-Team-Setup-5.6.5.exe to new PCs after testing. Never install over a different build. Never share the owner kit.
+
+Recovery
+Before apply, if stopped and code unchanged, restart the original service and check status. After a failed switch restrict access, stop the service and preserve logs, /opt/blackswan.pre565, current data and encrypted copies. Reconcile incoming writes. Prefer a forward fix. Only with owner approval and verified compatibility before new writes, use these commands for code-only recovery. Stop on errors.
+  systemctl stop blackswan
+  test -d /opt/blackswan.pre565 && test ! -e /opt/blackswan.failed565 && mv /opt/blackswan /opt/blackswan.failed565 && mv /opt/blackswan.pre565 /opt/blackswan
+Only after both moves succeeded
+  systemctl start blackswan
+  systemctl is-active blackswan caddy
+Returning to 5.6.3 restores staff MFA requirements. Review newly approved staff and active sessions. Never automatically overwrite databases.
+For desktop failures, withdraw 5.6.5 and confirm. Installed copies stay installed. Prefer a higher fixed version. For an approved global rollback to previously published 5.6.4, use the original signed 5.6.4 application and the absolute path to this kit's tools/sign.mjs from the original offline signing directory.
+  node "$signerPath" rollback 5.6.5 "$priorSignedExe"
+Enter the signed approval in the rollback form and confirm the decision. Verify on a test system first. Preserve the device keys and version floor.

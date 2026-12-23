@@ -1,0 +1,15 @@
+[
+  "app",
+  "server",
+  "shared",
+  "bug",
+  "feature",
+  "security",
+  "documentation",
+  "testing",
+  "integration",
+  "blocked",
+  "ready-for-review",
+  "priority-high",
+  "release"
+]

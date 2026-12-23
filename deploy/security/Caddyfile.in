@@ -1,0 +1,18 @@
+@DOMAIN@ {
+ header {
+  Strict-Transport-Security "max-age=31536000"
+  -Server
+ }
+ @team remote_ip @TEAM@
+ handle /webhook {
+  reverse_proxy 127.0.0.1:8788
+ }
+ handle @team {
+  reverse_proxy 127.0.0.1:8788 {
+   header_up X-Real-IP {remote_host}
+  }
+ }
+ handle {
+  respond "Private team service" 403
+ }
+}

@@ -1,0 +1,2 @@
+# Decisions | 23 Dec 2026
+Use an independent source-only Git baseline from the verified extracted 5.6.5 master. Avoid uploading archives, deployment credentials, generated outputs, outdated PDFs, historical screenshots and unused templates. Retain verified fixtures and dependency notices. Required large binaries stay in private escrow. Test on synthetic data. No application or production changes. Configure CODEOWNERS for both humans, coordinate review at function level and use manual review where enforcement is unavailable.

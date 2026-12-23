@@ -1,0 +1,3 @@
+# Release policy
+Separate hosted and desktop work. Hosted presentation changes need a server review and rollout, usually no Windows build. For desktop changes test in isolation, increment the version, coordinate with SERVER, sign offline only under owner approval and verify output. Publish the signed app through Update Center to a pilot first. The installer is for new PCs. Confirm upgrade, restart, session, device status and access before expanding. Do not reuse a version. Withdrawal does not uninstall it.
+Never run historic deployment scripts against the current service. Verify current hashes, backup, compatibility and rollback with SERVER first. Prefer a forward fix. Never restore live databases automatically. See 565.txt for historic details only.

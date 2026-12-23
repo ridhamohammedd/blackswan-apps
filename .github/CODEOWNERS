@@ -1,0 +1,11 @@
+* @ridhamohammedd
+/desktop/ @ridha-blackswan-app
+/installer/ @ridha-blackswan-app
+/server/app.mjs @ridha-blackswan-app @ridhamohammedd
+/server/dashboard.mjs @ridha-blackswan-app @ridhamohammedd
+/server/updates.mjs @ridha-blackswan-app @ridhamohammedd
+/server/client.mjs @ridha-blackswan-app @ridhamohammedd
+/server/trust.mjs @ridha-blackswan-app @ridhamohammedd
+/tools/ @ridha-blackswan-app @ridhamohammedd
+/docs/ @ridha-blackswan-app @ridhamohammedd
+/tests/ @ridha-blackswan-app @ridhamohammedd

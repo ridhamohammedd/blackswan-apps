@@ -1,0 +1,261 @@
+BLACKSWAN TEAM 5.6.1  |  OWNER AND VPS OPERATOR
+Use with the private Owner Kit. Read all steps before starting.
+Site   https://app.blackswansystem.tech
+Target   Existing Team 5.5 or 5.6.0, Caddy, systemd, Node 24 and Ubuntu
+Goal   Change server code, keep the existing database and trust identity, then roll out Windows.
+
+No live deployment has been made. No procedure guarantees zero data loss.
+Obtain owner authorization and rehearse before production. Do not run a fresh VPS
+installer, reinstall Ubuntu, reset the owner, generate a new server data key or
+restore a snapshot as part of a normal upgrade. Run commands one at a time. Stop
+on the first error. Keep SSH and Hostinger console recovery available.
+
+1   PREPARE THE WINDOWS INSTALLER ON A TRUSTED OFFLINE PC
+
+Use a clean Windows x64 machine, restricted local account and encrypted storage.
+Verify the downloaded ZIP against the separately provided SHA-256 in PowerShell.
+
+  Get-FileHash .\BlackSwan_5_6_1_Owner_Kit.zip -Algorithm SHA256
+
+Extract all files. The private kit includes its own Windows Node runtime and the
+verified 5.6.1 template. Do not run the old Pilot Setup. Disconnect the signing PC
+from networks. Double-click Build-Employee-Installer.cmd. Do not disable Windows
+security controls. If blocked, have your administrator review the package.
+
+  REUSE   If your company has already provisioned a Team signing identity,
+          select its original folder containing update-private.pem and
+          update-public.pem. Never use a disposable pilot identity.
+  FIRST   Only for the first permanent Team release identity. If uncertain,
+          check with your teammate before generating it. Enter an empty
+          folder on an encrypted offline drive, e.g. E:\BlackSwanSigning,
+          outside the extracted kit. Type CREATE when prompted.
+
+The utility verifies and signs the desktop, updates the setup's embedded checksum
+and checks both files. It can re-export the exact signed 5.6.1 build using REUSE
+in a fresh extraction. It refuses an existing output folder or a mismatched build.
+Record the public PEM and installer SHA-256 values on a separate trusted device.
+The key file itself is unencrypted. Back up the private signing folder separately
+to a second encrypted offline drive. Never share it or upload it to any service.
+
+The new Ready-5.6.1 folder contains four items.
+
+  Employees\BlackSwan-Team-Setup-5.6.1.exe     the only staff installer
+  Update-Center\BlackSwanTeam-5.6.1.exe        for the release manager
+  Hostinger\                                   code, helper and PUBLIC key
+  SHA256SUMS.txt                               hashes of the above files
+
+Move only these outputs to an authorized admin PC using controlled removable media.
+Do not connect the private signing drive to that PC. Use a separate disposable
+signing folder, separate kit extraction, isolated DNS and synthetic data for tests.
+This Windows app defaults to the real hostname. Use a private VM with that hostname
+mapped to staging and trusted staging TLS inside the VM. Block production and Meta
+traffic. Test fresh install, an actual 5.5 upgrade, shortcuts, WebView2, owner and
+employee sign-in, remembered access, signed download, restart, failed update and
+rollback before release. Keep staging keys entirely separate. Internal Ed25519
+verification is distinct from Microsoft Authenticode. No publisher certificate is
+included. The original 5.5 launcher source was unavailable.
+
+2   CONNECT AND CHECK THE EXISTING VPS WITHOUT STOPPING IT
+
+In hPanel select VPS, Manage, Overview. Confirm the actual SSH user, IP and port.
+Use your existing approved SSH access. Verify the host key fingerprint against
+the trusted Hostinger console. Commands assume SSH port 22, Bash on the VPS and
+a named administrator with sudo. For a different port use -P PORT with scp and
+-p PORT with ssh. Root operators can omit sudo. Do not paste credentials in chat.
+
+WINDOWS ADMIN PC   Open PowerShell inside Ready-5.6.1. Replace USER and IP.
+
+  $Vps = "USER@IP"
+  ssh $Vps 'test ! -e "$HOME/bs561-upload" && mkdir -m 700 "$HOME/bs561-upload"'
+  scp -r .\Hostinger .\SHA256SUMS.txt "${Vps}:bs561-upload/"
+  ssh $Vps
+
+If the directory exists, stop and inspect it. Never merge with a prior upload.
+VPS   Run the following in the SSH session. The newly staged directory is private.
+
+  cd "$HOME/bs561-upload"
+  sudo mkdir -m 700 /root/bs561
+  sudo cp -r Hostinger SHA256SUMS.txt /root/bs561/
+  sudo -i
+  cd /root/bs561
+  grep '  Hostinger/' SHA256SUMS.txt | sha256sum --check --strict -
+  sha256sum Hostinger/update-public.pem Hostinger/upgrade.py
+  cd Hostinger
+  python3 --version
+  command -v gpg
+  systemctl is-active blackswan caddy
+  df -h /opt /var/lib/blackswan /var/backups
+  python3 -I upgrade.py check
+
+All Hostinger files must show OK. Compare the PEM and helper hashes with the
+offline SHA256SUMS.txt before running Python. Require Python 3.11+, Node 24,
+GnuPG and both services active. The helper checks the source hashes, expected
+unit, working directory, data-key format, available space and existing signing
+key files. It accepts the exact Team 5.5 or 5.6.0 server layouts from the
+handoff. A STOP message requires manual review. Never delete extra files, change
+checksums or replace a key to make a check pass. In particular, an existing pilot
+server or a newer teammate edit needs separate reconciliation.
+
+3   SCHEDULE THE PAUSE AND PROTECT THE CURRENT DATA
+
+Confirm that you can recover the exact BLACKSWAN_DATA_KEY from the protected
+/etc/blackswan.env via your existing private vault process. The Windows credential
+file and release signing key cannot replace it. Do not print the environment.
+Review custom unit overrides, external storage, DNS and site configuration with
+the host operator. Preserve custom dependencies separately.
+
+Arrange a maintenance period. Ask everyone to finish work, wait for all sends,
+replies, imports and uploads to finish and close desktop clients. In the current
+owner account go to History, Back up now. Confirm a fresh snapshot on the VPS.
+
+  ls -lt /var/lib/blackswan/backups | head
+
+Use the existing network controls to restrict first enrollment to the owner.
+Leave SSH recovery and the signed /webhook callback route available whenever the
+app is running. Do not blindly replace Caddy or its other sites. If this isolation
+is unavailable, have the operator arrange it first. Account for inbound webhooks
+during downtime and reconcile deliveries before sending again.
+
+If appropriate for your data policy, add a Hostinger recovery point in VPS >
+Manage > Backups & Monitoring > Snapshots & Backups > Create Snapshot. Wait for
+completion. A new snapshot replaces the old one and expires after one day. It
+is stored on the VPS without at-rest encryption. Skip it if this conflicts with
+policy or you must preserve an existing snapshot. Keep the separate backup below.
+
+VPS ROOT SHELL   Confirm no active campaigns again. Stop only the app.
+
+  cd /root/bs561/Hostinger
+  systemctl stop blackswan
+  systemctl is-active blackswan
+
+Expect inactive here. This status command returns a nonzero exit code for inactive.
+Do not continue if active or failed. Take the verified cold copy.
+
+  python3 -I upgrade.py backup
+
+This copies the full stopped state including WAL files, attachments, releases,
+prior snapshots, code, service unit, local drop-ins, Caddy directory, environment
+and existing public key directory to /var/backups/blackswan-before-561. It checks
+the copy, runs SQLite integrity checks on a scratch copy and fingerprints business
+records. It refuses an interrupted sending job. Check displayed user and client
+counts against your records. The helper never automatically restarts or restores.
+
+4   SAVE AN ENCRYPTED COPY OFF THE VPS BEFORE APPLYING THE UPDATE
+
+VPS ROOT SHELL   Choose a unique strong recovery passphrase in GnuPG's prompt.
+Save it in your protected vault. Never enter it as a command-line argument.
+
+  umask 077
+  set -o pipefail
+  export GPG_TTY=$(tty)
+  tar -C /var/backups -cf - blackswan-before-561 | gpg --symmetric --cipher-algo AES256 --output /root/bs561/before561.tar.gpg
+  gpg --decrypt /root/bs561/before561.tar.gpg | tar -tf - >/dev/null
+  sha256sum /root/bs561/before561.tar.gpg
+
+Only after successful encryption and archive verification, return to your original
+SSH shell to make the encrypted copy available to your own login.
+
+  exit
+  cd "$HOME/bs561-upload"
+  umask 077
+  sudo cat /root/bs561/before561.tar.gpg > before561.tar.gpg
+
+WINDOWS ADMIN PC   Open a second PowerShell window. Use an existing encrypted
+backup directory with enough space. Substitute the real drive and SSH details.
+
+  $Vps = "USER@IP"
+  Set-Location E:\ProtectedBackups
+  scp "${Vps}:bs561-upload/before561.tar.gpg" .
+  Get-FileHash .\before561.tar.gpg -Algorithm SHA256
+
+Require the same hash as the VPS. Keep this encrypted file private. Verify that
+recovery works under your approved isolated recovery process. If you cannot
+verify the backup, do not apply the release. Before the code switch, the original
+service can be started again after reviewing any warning. If restarted, the
+stopped copy is stale. Preserve it and have the operator plan a new cold copy.
+
+5   INSTALL SERVER CODE AND VERIFY DATA
+
+VPS   From the original SSH shell, only after authorization and backup verification.
+
+  sudo -i
+  cd /root/bs561/Hostinger
+  python3 -I upgrade.py apply
+
+Type APPLY-561 when ready. It rechecks the stopped copy, stages only seven server
+files, installs the matching public trust key if needed and adds one systemd
+drop-in. Your existing unit, environment, Caddy site and data remain in place.
+The former code stays in /opt/blackswan.pre561. On any error, stop and inspect.
+
+  systemctl start blackswan
+  systemctl is-active blackswan caddy
+  sleep 15
+  python3 -I upgrade.py verify
+  curl -fsS https://app.blackswansystem.tech/blackswan-team-status
+
+If the VPS itself is outside the access allowlist, check the HTTPS URL from
+the authorized browser instead. The expected response is BlackSwan-Team/5.6.
+The patch version is shown inside Security Center. Verification checks the new
+snapshot against the cold copy. It deliberately omits sessions, audit and other
+volatile data. Inbound messages can change a comparison. Investigate differences
+privately. Never restore an older database simply because the comparison changed.
+
+6   OWNER ENROLLMENT AND FIRST WINDOWS ROLLOUT
+
+Open https://app.blackswansystem.tech in the approved browser. Use the existing
+owner password, enroll the authenticator and save the eight one-time recovery
+codes offline. Secure the authenticator backup as well. Do this before opening
+staff access. Protect any additional privileged accounts until enrolled. Check
+Security Center shows 5.6.1 and confirm users, assignments, clients, credentials,
+contacts, opt-outs, campaign history, pending jobs and chats against your records.
+Verify the next scheduled backup. Earlier password-only sessions must sign in
+again. Previously enrolled valid remembered sessions can resume.
+
+Under Security Center review the sending limits, approval threshold and estimated
+cost per attempt in US cents. Set the correct positive amount only once sending
+is approved. Zero blocks hosted sends. This estimate is separate from Meta billing.
+
+Open Update Center as owner. Select Update-Center\BlackSwanTeam-5.6.1.exe,
+enter 5.6.1, release notes and changelog, and choose Optional for initial rollout.
+Click Upload and validate. Compare the SHA-256 with the offline manifest. Staging
+does not publish. After approval use a fresh authenticator code to Publish Update.
+If a release already exists, verify its digest and status before continuing.
+Publishing affects every compatible connected installation on its next launch.
+Optional allows postponement. Mandatory starts automatically. There is no per-PC
+release targeting. Use staging for isolated tests.
+
+Give one approved Windows user only Employees\BlackSwan-Team-Setup-5.6.1.exe.
+Confirm the installer checksum after transfer. Close 5.5 first. Use Windows x64,
+.NET Framework 4.8 and WebView2. Do not delete an existing workspace or bypass
+a different-build warning. A disposable pilot installation requires a reviewed
+migration. A Team 5.6.0 client already using the same permanent key can update
+via the feed. Team 5.5 needs the one-time setup. Confirm the server address and
+user's client access. Compare the staff device reference over a second trusted
+channel, approve in Security Center, then have the user sign in again in that
+browser and enroll. Check Update Center for the installation report. Only then
+expand distribution. Keep the owner kit, private key and server files private.
+
+7   IF ANYTHING GOES WRONG
+
+Before the switch, keep existing code and review the stopped state. After the
+switch restrict access, suspend new sends and check systemctl status blackswan
+and journalctl -u blackswan -n 50 privately. Never paste logs containing secrets.
+For a failed desktop release use Withdraw Update. A desktop rollback needs a
+previous published release, an offline approval and a fresh authenticator code.
+It does not restore databases.
+
+Server code rollback is an operator recovery operation. After separate approval
+preserve post-upgrade data and logs. Stop the service during a quiet window.
+Verify /opt/blackswan.pre561 matches the pre-upgrade release. Preserve the failed
+code under a fresh name, move the previous code back, and review the added
+/etc/systemd/system/blackswan.service.d/561-public-key.conf before reloading
+systemd. Rehearse compatibility with the updated database first. Keep old builds
+isolated because they lack these hosted controls. Prefer a forward fix.
+Never automatically replace /var/lib/blackswan, the data key or live database.
+A full VPS restore discards later changes. For an approved data recovery restore
+to an isolated location first, use the same data key and reconcile new messages,
+opt-outs, permissions, queues and provider receipts before reopening.
+
+Reference links
+https://www.hostinger.com/support/5723772-how-to-connect-to-your-vps-via-ssh-at-hostinger/
+https://www.hostinger.com/support/1583232-how-to-back-up-or-restore-a-vps-at-hostinger/

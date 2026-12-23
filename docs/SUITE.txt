@@ -1,0 +1,83 @@
+BLACKSWAN | HANDOVER FOR THE NEXT DEVELOPER
+23 December 2026 • Private release candidate
+Base 62a4ab722d6336399f90bfdee44f851033a50a97, hosted 5.6.1, installed 5.6.2.
+Read START_HERE.md and AGENTS.md. This runbook supersedes the legacy packaging instructions. Keep server and Windows releases separate. No live changes made. Never use real WhatsApp sends for testing.
+
+HOSTED 5.6.3
+Deploy only BlackSwan_Hostinger_563.zip. server/app.mjs handles light appearance, top navigation and access. Clients, Profile and Settings default on new staff forms. Team > Edit access controls each tab. Client tabs live under the chosen client. Grant the tab and separate actions such as sending or template submission. Legacy staff retain prior effective access until edited (navigation563 marker). Review existing grants. Admin-only imports and exports. Management Suite groups owner Security and authorized Update Center, with security unavailable to delegated publishers.
+server/dashboard.mjs adds per-client customer_lists and members plus an index, retaining original contacts and opt-outs. Old sources become lists when opened. Settings accepts a CSV, standard XLSX sheet1.xml column A with plain phone values up to 2 MB, or pasted numbers. Review the extracted numbers before submitting. Use file names like Baghdad.xlsx. Duplicate names get suffixes. Optional notes only. Import pre-consented numbers only and keep evidence externally. No opt-out reversal. Campaigns > New campaign > check A and B > 300 means 300 total unique eligible contacts. Empty selection covers all lists. Zero limit means all eligible. For later waves apply lists and preview first, then queue and review. Pending moves are explicit. No duplicate attempted contacts in the same campaign.
+server/updates.mjs stores pilot IDs in existing event offers. Both manifest and binary require a signed installation request during a pilot. Selection defaults to devices only. Everyone must be chosen explicitly for wide publication. The pilot replaces the single live offer, so excluded devices see no update during it. Rollback is global. Check the device ID, since PC names are self-reported. Keep clocks synchronized within two minutes.
+
+WINDOWS
+server/client.mjs in the installed app signs both GET paths using installation.pem. Desktop 5.6.2 only identifies reports. It cannot participate in a selected-device test. Use the NEW Owner563 once on the pilot PC and Owner564 as the automatic target. Both contain the same changes with distinct versions. Do not use the previous 5.6.3 pilot. If the prior kit was signed, staged, published or distributed, stop and reserve fresh versions. Do not overwrite or regenerate keys. The builders are private and produce signed Windows payloads offline. No Windows publisher certificate was added.
+
+REPEAT THE TESTS
+From the extracted developer root on a disposable Linux VM with Node 24, Python 3.11+, Mono including mcs, WinForms, Drawing and Microsoft.CSharp, Bash and Chromium. Use a clean checkout. Avoid production credentials.
+  sha256sum -c SHA256SUMS.txt
+  python3 -m venv .venv
+  source .venv/bin/activate
+  python3 -m pip install playwright
+  python3 -m playwright install chromium
+  export CHROME_BIN=$(python3 -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
+  bash rollout/suite/test.sh
+The script runs tests/smoke.mjs, suite.py, both builds, FrameworkMethods.cs, Portable.cs, disposable signing, updates.mjs, startup.py and suite/rehearse.py with a synthetic 5.6.1 baseline. No VPS needed. Verify generated files in a native Windows VM too. Optional source builds on Windows with PowerShell 7, Node 24 and .NET Framework use
+  pwsh -File .\tools\build.ps1 -Version 5.6.3
+  pwsh -File .\tools\build.ps1 -Version 5.6.4
+To reproduce the private builders after test.sh, from Linux in a clean output directory under the source root use
+  python3 rollout/windows563/pack.py build/suite/5.6.3 build/Owner563
+  python3 rollout/windows564/pack.py build/suite/5.6.4 build/Owner564
+For different versions update assembly tokens, scripts, identity, Node version constant in the desktop build only and builder names. Never reissue changed bytes under a published version. After hosted edits regenerate rollout/suite/versions.json for a NEW version, retaining the approved prior hashes. Adapt upgrade.py version gates and rehearse before use. Copy server/, versions.json and upgrade.py only to Hostinger/ and regenerate SHA256SUMS.txt there. Never deploy developer or Windows directories.
+
+HOSTINGER OPERATOR • ONLY AFTER OWNER APPROVAL
+Confirm no active campaigns, uploads or staff changes. Schedule downtime. Take a new VPS snapshot. Keep a second SSH session open. Stop at any unexpected result. These commands assume the previous installation layout. The runbook uses the existing public key on the VPS. Never transfer the private key.
+Windows PowerShell from the directory containing the extracted Hostinger folder
+  $vps='root@179.67.236.245'
+  ssh $vps "mkdir -m 700 /root/bs563"
+  scp -r .\Hostinger "$($vps):/root/bs563/"
+VPS as root
+  cd /root/bs563/Hostinger
+  sha256sum -c SHA256SUMS.txt
+  cp /etc/blackswan/update-public.pem .
+  python3 -I upgrade.py check
+Require recognized 5.6.1, PASS and public PEM SHA256 c2f0a544d9e02bda1d9ba82a0873cd2a0f53d6031f2fb1e1d08215f70ab67c3f.
+  systemctl stop blackswan
+  python3 -I upgrade.py backup
+  export GPG_TTY=$(tty)
+  set -o pipefail
+  umask 077
+  tar -C /var/backups -cf - blackswan-before-563 | gpg --symmetric --cipher-algo AES256 --output /root/Before563.tar.gpg
+  gpg --no-symkey-cache --decrypt /root/Before563.tar.gpg | tar -tf - >/dev/null && echo VERIFIED
+  sha256sum /root/Before563.tar.gpg
+Keep the passphrase separate. Require VERIFIED. In PowerShell
+  scp "$($vps):/root/Before563.tar.gpg" .
+  Get-FileHash .\Before563.tar.gpg
+Match the full hash. Secure the encrypted copy offsite. Only after approval and backup comparison, on the VPS
+  cd /root/bs563/Hostinger
+  python3 -I upgrade.py apply
+Enter APPLY-563 when prompted. Require Code switched.
+  systemctl start blackswan
+  systemctl is-active blackswan caddy
+  sleep 15
+  python3 -I upgrade.py verify
+Require both active and all compared tables matching. Inspect logs locally if needed with journalctl -u blackswan -n 40 --no-pager. Never paste credentials. Verify owner login, existing clients, lists and permissions at https://app.blackswansystem.tech before publication. A hosted version stays at 5.6.3 when the desktop shows 5.6.4.
+
+PILOT AFTER SERVER VERIFICATION
+Extract both Owner ZIPs outside D:\signing. On the offline signing PC run Owner563\Build-563.cmd and Owner564\Build-564.cmd separately. Enter D:\signing at each prompt. Back up original PEMs privately. Compare the printed public fingerprint above. Transfer only Ready outputs as required.
+1. Close 5.6.2. On the pilot PC only run Owner563\Ready-5.6.3\Employees\BlackSwan-Team-Setup-5.6.3.exe. Open, sign in, verify remembered login and close. Confirm this PC reports 5.6.3. Never publish the bootstrap to everyone as a test.
+2. Browser > Management Suite > Update Center. Upload Owner564\Ready-5.6.4\Update-Center\BlackSwanTeam-5.6.4.exe. Version 5.6.4. Notes "Device-specific desktop updates and version display". Validate. Compare displayed SHA256 with Ready-5.6.4\SHA256SUMS.txt. Choose Selected devices only, check just the verified PC, Mandatory, fresh authenticator code and Publish. Confirm Pilot 1.
+3. Open the existing shortcut. Expect progress, restart, title v5.6.4 and valid remembered session. Reopen twice. Refresh the same Device status entry. Check another unselected 5.6.3 VM stays on its version. Never run the 5.6.4 installer on the pilot during this test. From PowerShell with Owner564 in the current folder
+  (Get-FileHash "$env:LOCALAPPDATA\Programs\BlackSwan Team\BlackSwanTeam.exe").Hash -eq (Get-FileHash ".\Owner564\Ready-5.6.4\Update-Center\BlackSwanTeam-5.6.4.exe").Hash
+Require True. Test the Employees setup in a clean Windows VM. After separate approval use the same release card, choose Everyone and publish again. Existing 5.6.2 clients can see global releases. Give new employees only the approved 5.6.4 Employees installer.
+
+FAILURE AND ROLLBACK
+Withdraw pilot offers before ANY server rollback. Old servers ignore pilot scope and could expose the offer to everyone. If unable to withdraw, keep public access blocked and seek review. Withdrawal stops new offers, not completed installs. Preserve logs. Check automatic recovery and prefer a higher signed fix. Never clear downgrade protection or use the broken 5.6.1 desktop.
+If the upgrade stopped before switching and the original code is intact, restart the original service. For immediate code rollback after the switch, only before new writes, navigation edits or publication, with owner approval and verified previous directory
+  systemctl stop blackswan
+  test -d /opt/blackswan.pre563 && test ! -e /opt/blackswan.failed563 && mv /opt/blackswan /opt/blackswan.failed563 && mv /opt/blackswan.pre563 /opt/blackswan
+Only if both moves succeeded
+  systemctl start blackswan
+  systemctl is-active blackswan caddy
+After new writes prefer a forward fix. Never replace production databases from the archive without separate approval, a preservation copy and reconciliation of newer records.
+
+RESULTS
+Passed isolated synthetic tests for import, overlap, suppression, waves, role restrictions, selected and excluded PCs, signature and corruption rejection, simulated interruption, recovery and rollback, optional and mandatory startup, installer logic and migration with 16 compared business tables. Native Windows installation, PowerShell compilation, WebView2 restart, real session continuity, actual VPS configuration and live deployment remain unverified. No WhatsApp messages sent.

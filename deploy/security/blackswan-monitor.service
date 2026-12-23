@@ -1,0 +1,15 @@
+[Unit]
+Description=BlackSwan health checks
+After=blackswan.service
+[Service]
+Type=oneshot
+UMask=0077
+Environment=BLACKSWAN_PUBLIC_URL=https://app.blackswansystem.tech
+EnvironmentFile=/etc/blackswan.env
+ExecStart=/opt/blackswan-ops/monitor.sh
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+StateDirectory=blackswan-health
+StateDirectoryMode=0711

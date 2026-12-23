@@ -1,0 +1,613 @@
+BLACKSWAN WHATSAPP MARKETING   |   ENGINEERING HANDOVER
+23 December 2026   •   Production rollout completed   •   Internal use
+
+START HERE
+Continue from hosted 5.6.3 and Windows 5.6.4. The release is already live.
+Do not repeat the 5.6.3 server migration, reinstall the pilot, upload 5.6.4
+again or change the published release simply to resume development.
+
+Give the next developer this file together with BlackSwan_Master_563_564.zip.
+Read START_HERE.md, AGENTS.md, docs/CHANGES.md, docs/DEVELOPMENT.md,
+docs/TESTS.md and docs/SUITE.txt before edits. This handover supersedes their
+pre-deployment status and the earlier walkthrough for this specific rollout.
+Use an isolated branch and synthetic data. Obtain separate owner approval
+before production signing, publication, server changes, account changes,
+restoration or live messaging. No signing keys or customer data are needed
+to read this handover or reproduce the isolated tests.
+
+Quick guide
+  01–03   Production state, artifacts and architecture
+  04–05   Incidents, resolutions, fingerprints and backup records
+  06–08   Next release, outstanding checks and test commands
+  09–10   Historical migration commands and recovery limits
+  11–12   Source changes, isolated results and package hashes
+
+01   LAST CONFIRMED PRODUCTION STATE
+
+Evidence comes from the owner's terminal output, Windows checks and final
+Update Center screenshots. This records the last observed state.
+
+  Hosted application     https://app.blackswansystem.tech
+  Platform               Hostinger Linux VPS, systemd, Caddy, Node.js 24
+  Server version         5.6.3, upgraded from 5.6.1
+  Service check          blackswan and caddy both returned active
+  Migration inventory    2 users, 1 client, 2 SQLite databases
+  Upgrade verification   New snapshot created, all 16 compared tables matched
+  Windows release        5.6.4, PUBLISHED · ALL · MANDATORY
+  Final device report    2 updated, 0 pending, 0 failed
+  Pilot                  5.6.3 → 5.6.4, one selected Windows PC
+  Pilot integrity        Installed EXE matched the signed 5.6.4 payload
+  Outstanding rollout    None shown for reporting devices
+
+Server and desktop version numbers advance independently. Keeping the server
+on 5.6.3 is intentional. The Windows-only 5.6.4 release exercised the updater.
+The pilot PC downloaded and restarted automatically, displayed v5.6.4, and
+returned True for the SHA-256 comparison. The dashboard then showed one
+updated device and zero failures. Before global promotion, two devices were
+already reporting 5.6.4. The second device's installation path is unknown.
+The final badge confirms publication to everyone. Device counts alone cannot
+prove that every offline installation checked in or that both PCs auto-updated.
+
+The production migration compared the pre-switch business data with the new
+snapshot. This establishes the result for the 16 compared tables at that time.
+It does not establish that a full production restore was tested. The documented
+rollout tests used no real WhatsApp messages.
+
+02   WHICH FILE GOES WHERE
+
+  Developer source      BlackSwan_Master_563_564.zip
+  Release commit        8ca6aad19bf1e1685b8cb89282323d66756a02af
+  Parent commit         62a4ab722d6336399f90bfdee44f851033a50a97
+  Working branch        suite563
+  Hosted package        BlackSwan_Hostinger_563.zip (already applied)
+  Pilot builder         BlackSwan_Owner_563.zip (already used)
+  Target builder        BlackSwan_Owner_564.zip (already used)
+
+New Windows employee, after clean-profile acceptance testing
+  Ready-5.6.4\Employees\BlackSwan-Team-Setup-5.6.4.exe
+
+Existing signed desktop payload retained by the owner and Update Center
+  Ready-5.6.4\Update-Center\BlackSwanTeam-5.6.4.exe
+
+The Employees setup contains the signed application and pins its digest.
+The Update Center accepts the signed desktop EXE. Never upload the installer.
+Give employees only the approved setup. Keep the master archive, both builder
+kits, configuration, backups, release keys and device identity files private.
+The older BlackSwan_Windows_5_6_3_Owner_Kit.zip was superseded before this
+rollout. Do not use it. Historical root templates, Prepare-Installer.cmd and
+rollout/host are from an earlier generation. Do not use them to ship a build.
+
+03   ARCHITECTURE AND FEATURES TO PRESERVE
+
+HOSTED
+  /opt/blackswan                            running application code
+  /opt/blackswan.pre563                     retained previous 5.6.1 code
+  /opt/blackswan.pre561                     earlier 5.5 code at first upgrade
+  /root/bs563/Hostinger                     staging used for this upgrade
+  /var/lib/blackswan                        service working directory
+  /var/lib/blackswan/data/profiles.db       users, clients, factors, policies,
+                                            sessions, audit and release catalog
+  /var/lib/blackswan/data/client-*.db       client business data
+  /var/lib/blackswan/backups                local SQLite snapshots
+  /var/lib/blackswan/releases/team-v1       release files keyed by SHA-256
+  /etc/blackswan.env                        protected service configuration
+  /etc/blackswan/update-public.pem          existing Ed25519 verification key
+  /etc/systemd/system/blackswan.service     service unit
+  /etc/systemd/system/blackswan.service.d/561-public-key.conf
+  /etc/caddy/Caddyfile                      HTTPS reverse proxy
+
+These paths reflect the deployment and package configuration. Verify retained
+files before relying on them. Preserve the data encryption key, update trust
+key, domain, service identity, working directory, Caddy and systemd settings.
+
+  server/app.mjs
+    Hosted login, remembered sessions, CSRF, account and client authorization,
+    owner security, approvals, send controls, backups, webhooks and shared UI.
+    Light theme with gold accents. Management Suite groups Security Center
+    (owner only) and Update Center (owner or explicitly authorized admin).
+    New employee forms default to Clients, Profile and Settings. Team > Edit
+    access controls extra navigation. Check both tab visibility and action
+    permissions. Legacy employee grants retain their effective views until
+    edited under the navigation563 scheme. Review legacy accounts explicitly.
+    One assigned client opens directly. Multiple assignments show client cards.
+
+  server/dashboard.mjs
+    Per-client Campaigns, Templates and WhatsApp chats. Preserve Meta template
+    submission and review status, campaign search, chat filtering, assignments,
+    sender configuration, message history and campaign-wave deduplication.
+    Admin imports moved to the selected client's Settings. Import and export
+    remain restricted. Accept pasted numbers or a single phone column in CSV
+    or XLSX up to 2 MB. For XLSX use plain phone values in column A of Sheet1
+    (xl/worksheets/sheet1.xml). Check the preview. Formula cells are rejected.
+    The importer uses Iraqi phone normalization. File names identify lists,
+    repeated names get suffixes and pasted numbers receive an automatic label.
+    The only optional annotation is Notes. The old consent checkbox and source
+    field were removed. Use pre-consented numbers and retain evidence outside
+    the application. Existing suppression and opt-out checks remain in force.
+    Added customer_lists and members with a list index in each client DB.
+    Existing sources populate lists when the workspace opens. A phone may
+    belong to several lists. A limit of 300 across A and B means up to 300
+    unique eligible contacts in total. Empty selection means ALL lists and
+    zero limit means ALL eligible contacts. For another wave choose lists,
+    apply and preview, review the queue and confirm the batch separately.
+    Only untouched pending jobs can move when explicitly requested.
+
+  server/updates.mjs and server/trust.mjs
+    desktop_builds, desktop_events and desktop_fleet store release metadata,
+    history and device status. Upload validates the signed package before
+    publication. Reject duplicates, mismatched versions and damaged payloads.
+    Owner or delegated admin, CSRF, approved session and fresh authenticator
+    verification protect release decisions. Preserve audit history and the
+    independent signed rollback requirement. The server never runs an upload.
+    The single live offer holds the selected installation IDs during a pilot.
+    Excluded devices get no offer in that interval. Promotion republishes the
+    SAME verified release to everyone. Do not withdraw first.
+
+  Security baseline from 5.6.1
+    Keep encrypted credentials, MFA, single-use recovery codes, approved
+    devices, role checks, profile_id isolation, opt-outs, webhook validation,
+    owner thresholds, budgets, emergency controls and session revocation.
+    Local snapshots are scheduled every 30 minutes. Cleanup requires opt-in.
+    The earlier Security Center showed no external backup result, audit-only
+    alerts and live sends blocked at zero cost per attempt. Later settings
+    were not verified. Confirm these before live campaigns. A manual encrypted
+    copy does not demonstrate automatic external backups or alert delivery.
+
+WINDOWS
+  %LOCALAPPDATA%\Programs\BlackSwan Team\BlackSwanTeam.exe
+  %LOCALAPPDATA%\BlackSwan\WhatsAppCampaigns\
+    Includes saved server address, desktop-webview, installation.pem,
+    preferences, version state and runtime-team-* directories. Keep this
+    per-user state intact. Never copy one PC's identity to another.
+
+  desktop/Desktop.cs and desktop/ServerMode.cs
+    Adapted C# WinForms launcher with WebView2 and an embedded local Node
+    runtime. The original 5.5 launcher source was unavailable. The pinned 5.5
+    package is a legacy dependency for resources and tests. The desktop title
+    displays its assembly version from 5.6.3. Preserve the startup animation,
+    server connection, valid remembered sessions and readiness handshake.
+  installer/Setup.cs
+    Per-user installation, shortcuts and safeguards against unrecognized
+    executables, legacy builds, local workspaces and different saved servers.
+  server/client.mjs plus desktop startup code in server/app.mjs
+    The client signs POST /desktop-report. Starting with the revised 5.6.3 it
+    also signs GET /desktop-release/v2 and the matching binary request with
+    its installation key. The pilot checks both requests against selected IDs
+    and a two-minute clock window. Keep PC time synchronized. A device report
+    alone cannot make a 5.6.2 installation eligible for a targeted release.
+    The app verifies the offer, downloads with progress, checks SHA-256 and
+    Ed25519, rechecks availability, then hands off to a detached process.
+    Replacement retains a previous copy and waits for startup acknowledgment.
+    Automatic failure recovery was simulated. Normal automatic replacement
+    and restart were confirmed on the owner's Windows machine.
+    Changes in modules bundled in the EXE need a new desktop build even when
+    those source files live under server/. Hosted-only changes need a VPS
+    deployment. The Windows Update Center does not deploy hosted code.
+
+04   DEPLOYMENT HISTORY AND INCIDENT LOG
+
+5.5 → 5.6.1 SERVER
+  Both initial SQLite integrity checks returned ok. Initial encrypted archive
+  BlackSwan-Before-5.6.1.tar.gz.gpg and final stopped backup
+  BlackSwan-Final-Backup-5.5.tar.gpg were created. The final stopped copy
+  was under /var/backups/blackswan-before-561. APPLY-561 switched code.
+  Both services were active and verification matched all 14 compared tables
+  with 1 user, 1 client and 2 databases. Owner enrollment initially reported
+  verification failed or expired. NTP was active. The owner subsequently
+  logged in and the Security Center showed enrollment. Cause unconfirmed.
+
+5.6.1 → 5.6.2 DESKTOP
+  A prior packaging attempt reported cancellation. Completed output was later
+  found in Ready-5.6.1. Preserve any original keys and inspect existing output
+  before retrying a builder. Never regenerate an established trust pair.
+  The 5.6.1 Windows installer failed with a missing System.String.TrimEnd(Char)
+  method. The framework target lacked the selected overload. Version 5.6.2
+  used explicit char[] for TrimEnd and two Split calls. tests/FrameworkMethods.cs
+  now checks the compiled references. Desktop 5.6.1 remained a verified
+  historical upload. Never publish it. Desktop 5.6.2 was signed, installed,
+  logged in, reopened with the remembered session and published to everyone.
+  Its single Updated count after manual setup proved check-in only.
+
+5.6.1 → 5.6.3 SERVER
+  The owner created a fresh Hostinger snapshot and staged only the hosted
+  package. Preflight recognized 5.6.1 and the existing public fingerprint.
+  The stopped backup counted 2 users, 1 client and 2 databases before the
+  switch. The 70 MB encrypted archive decrypted and listed successfully.
+  The owner entered APPLY-563, started BlackSwan, checked both services and
+  verified a new snapshot with all 16 compared tables matching. The updated
+  UI and both Management Suite sections were visible in production.
+  The comparison covers users, profiles, credentials, tickets, contacts,
+  suppressed, campaigns, jobs, messages, compositions, waves, attachments,
+  receipts, prior_attempts, desktop_builds and desktop_events when present.
+  Include customer_lists and members in the NEXT migration's comparison.
+  New memberships and notes are not covered by the old comparison list.
+  Preserve per-user signing state and verify backups separately.
+
+TERMINAL AND BACKUP ERRORS
+  • SSH appeared to accept no typing. Root password entry has no visible
+    echo. A connection timed out before authentication. Check the host key
+    through a trusted VPS console, reconnect and complete the prompt promptly.
+    SSH was active and a later transfer succeeded. No SSH setting change
+    was needed. Successful mkdir over SSH can return silently.
+  • A pasted command was entered at a password prompt and the staging folder
+    was empty. Run SSH and SCP separately after the PowerShell prompt returns.
+  • SCP reported stat local "./Hostinger": No such file or directory from
+    C:\Windows\system32. Open PowerShell in the parent of Hostinger, verify
+    the folder with Test-Path .\Hostinger\upgrade.py and then run SCP.
+  • Pasting introduced ^[[200~ and a trailing ~ in a journal command and
+    later a tar command. The expected archive was missing and tar reported an
+    invalid archive. Cancel the malformed input and retype a clean command.
+    The corrected run created Before563.tar.gpg. Check existence, decrypt
+    and list, then compare SHA-256. Do not treat a file listing as verification.
+  • An earlier GPG passphrase confirmation did not match. The operator chooses
+    and confirms a backup passphrase. Store it separately from the archive.
+  • A Windows download was hard to locate. Use explicit absolute destinations.
+    The owner reported True after instructions containing both Test-Path and
+    Get-FileHash. The exact command was not shown. Independently recheck the
+    offsite hash below before relying on that copy.
+
+5.6.2 → REVISED 5.6.3 DESKTOP
+  We introduced a one-time manual pilot installation because 5.6.2 signed
+  reports only. A device-specific delivery test needed the revised client.
+  Both new owner builders used the same offline trust pair.
+  Setup stopped with "A different build is already installed." It deliberately
+  refuses to overwrite an existing EXE with a different digest. The operator
+  was instructed to close the app, compare the installed file to the original
+  signed 5.6.2 hash, preserve it as BlackSwanTeam-5.6.2.exe.previous and
+  rerun the revised setup. The subsequent screenshot confirmed v5.6.3, owner
+  access, the existing client and the new UI. The individual rename transcript
+  was not supplied. Do not repeat this workaround on current installations.
+
+  Historical PowerShell workaround for the recorded 5.6.2 file hash only.
+  The owner was instructed to exit BlackSwan first and stop on any mismatch.
+    $app = "$env:LOCALAPPDATA\Programs\BlackSwan Team\BlackSwanTeam.exe"
+    $old = '6c272d9abc250a8f5b14620eac8b221873772e0f6fc07e3f6cfa42f8e93c77a9'
+    if ((Get-FileHash -LiteralPath $app -ErrorAction Stop).Hash -eq $old) {
+      Rename-Item -LiteralPath $app -NewName 'BlackSwanTeam-5.6.2.exe.previous' -ErrorAction Stop
+    } else { throw 'Different build. Stop and inspect.' }
+  Then the owner was directed to run the verified installer in
+  Ready-5.6.3\Employees\BlackSwan-Team-Setup-5.6.3.exe. Keep application
+  state and shortcuts intact. This procedure is unnecessary for 5.6.4.
+
+  Published stayed 5.6.2 with zero matching updates while the pilot PC was
+  ahead on 5.6.3. That was expected. A device entry later showed 5.6.3.
+
+5.6.3 → 5.6.4 DESKTOP AND GLOBAL PROMOTION
+  The owner built 5.6.4 and uploaded the signed desktop EXE. Update Center
+  validated it. The owner selected one registered 5.6.3 PC, Mandatory, then
+  published. The pilot PC automatically downloaded and restarted into 5.6.4.
+  Its local hash matched the signed release. The one-PC pilot succeeded.
+  Promotion initially reported "Use a fresh six-digit authenticator code."
+  The host showed synchronized UTC with NTP active. The release remained
+  Pilot · 1 · Mandatory during the rejection. The recommended checks were
+  correct account, automatic phone time, a new unused code, and the lower
+  Publish field. Withdraw has a separate field. The server accepts a later
+  30-second step only once per user, across login and release actions.
+  It permits 12 factor checks per user per 15-minute window. A valid code
+  may already have been consumed before a subsequent release check failed.
+  After repeated attempts allow the window to expire. Keep MFA enabled.
+  Final screenshot confirmed PUBLISHED · ALL · MANDATORY and 2/0/0.
+  The exact cause and successful retry action were never reported. There
+  is no evidence of a server clock change, MFA reset or software hotfix.
+
+TEST HARNESS
+  The combined script initially gave the installer test the 5.5 setup wrapper
+  instead of its embedded application. "Different 5.5 build detected" was
+  correct. tests/Legacy.cs extracts standard55 from the pinned original
+  installer. A synthetic OTP clock mismatch was resolved by synchronizing
+  test client and server offsets. The corrected combined test run passed.
+
+05   RELEASE AND RECOVERY RECORDS
+
+Public PEM file SHA-256 confirmed by owner and VPS
+  c2f0a544d9e02bda1d9ba82a0873cd2a0f53d6031f2fb1e1d08215f70ab67c3f
+
+Signed Windows files from the owner's build output, SHA-256
+  5.6.2 desktop
+  6c272d9abc250a8f5b14620eac8b221873772e0f6fc07e3f6cfa42f8e93c77a9
+  5.6.2 setup
+  bc37643750fd17615ee77a9d1993efa6860e1a0b4be5660c4a77061e1df5582a
+  Revised 5.6.3 desktop
+  c93d04602fd2ec04c5328ec736c25fb2352fd033807830026bdce95b46286a2b
+  Revised 5.6.3 setup
+  d95972096bc17659c7e549e8ef7d98689f85d81d5d5c2e6399c933bd45dee269
+
+The literal 5.6.4 hashes were not supplied. Use the owner's original
+Ready-5.6.4\SHA256SUMS.txt and the release card's Changelog and SHA-256.
+Do not use test build digests or the builder ZIP digest for the signed EXE.
+PowerShell from the original Ready-5.6.4 directory
+  Get-Content .\SHA256SUMS.txt
+  Get-FileHash .\Employees\BlackSwan-Team-Setup-5.6.4.exe -Algorithm SHA256
+  Get-FileHash .\Update-Center\BlackSwanTeam-5.6.4.exe -Algorithm SHA256
+  $app = "$env:LOCALAPPDATA\Programs\BlackSwan Team\BlackSwanTeam.exe"
+  (Get-FileHash $app).Hash -eq (Get-FileHash .\Update-Center\BlackSwanTeam-5.6.4.exe).Hash
+The last expression returned True on the pilot PC.
+
+Most recent pre-upgrade backup, prior to hosted 5.6.3
+  Stopped copy      /var/backups/blackswan-before-563
+  Encrypted copy    /root/Before563.tar.gpg
+  SHA-256           01b681d9be89dee257c2233b119149b641efcfe29273f730e36b1c35b28b631b
+  Windows PowerShell recheck
+    $archive = "$env:USERPROFILE\Downloads\Before563.tar.gpg"
+    (Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Hash -eq '01b681d9be89dee257c2233b119149b641efcfe29273f730e36b1c35b28b631b'
+
+Earlier final 5.5 archive
+  /root/BlackSwan-Final-Backup-5.5.tar.gpg
+  e99820e30cdfcc33c914363104a4244f5e0ecf8ff8cf607dddefe9272d1fe5e7
+
+These archives predate later writes. Keep encrypted offsite copies and store
+passphrases separately. Never attach archives, .env, databases, installation
+keys, passwords, recovery material or authenticator screenshots to a chat.
+Create a NEW post-rollout recovery set at an approved maintenance window.
+Include data, release files, configuration and verification key. Verify its
+hash after transfer and rehearse restoration on an isolated copy.
+
+06   NEXT RELEASE WORKFLOW
+
+Choose scope first. Most hosted UI, contact, permission, campaign and API
+changes ship once to the server. Desktop launcher, bundled runtime, signing,
+installation, local splash and client update logic require an EXE. For a
+mixed release, deploy a backward-compatible server first. Record the server
+and desktop versions separately. Check current production hashes, approved
+source, signed library and outstanding changes before choosing new versions.
+Use a new higher desktop version for changed bytes. Never reuse 5.6.4.
+
+Owner signing and publication
+  1. Prepare a reviewed version-specific kit. Extract outside D:\signing on
+     the offline PC. The completed run used Owner563\Build-563.cmd then
+     Owner564\Build-564.cmd with D:\signing at each prompt. Keep the same
+     original pair. Never run sign.mjs init in the real signing directory.
+     A kit's Ed25519 release signature is separate from Windows Authenticode.
+     No Windows publisher certificate was added in this release.
+  2. Keep both signed outputs and their SHA256SUMS.txt. The Update-Center
+     subfolder holds the payload, Employees holds setup for a fresh PC.
+  3. In Management Suite > Update Center upload the payload. Enter the exact
+     version and notes, validate and match the payload hash. Upload stages
+     the release privately. No EXE needs to be run on the Linux server.
+  4. During a quiet period select Selected devices only. Check just the
+     owner's confirmed installation ID on 5.6.3 or newer. PC names are
+     self-reported. Choose Mandatory for a hands-free pilot, use a new
+     authenticator code in Publish and confirm Pilot · 1 · Mandatory.
+  5. Close the installed app and launch its existing shortcut. Observe
+     progress, restart, title and login. Verify the exact installed bytes,
+     device ID and version. Reopen twice to check for repeat downloads.
+     Confirm another unselected test PC stays on its old version. Verify
+     a fresh setup separately on a clean Windows profile before distribution.
+  6. After owner approval use the same release card, select Everyone including
+     older apps, choose the desired policy and enter a new Publish code.
+     Confirm the global badge. Compatible 5.6.2 installations support global
+     offers. 5.5 and never-connected devices cannot be counted on this screen.
+     Do not infer success from the top version alone.
+
+If verification fails, refresh first to rule out a completed action. Verify
+the account and automatic phone time. Use a new code once and complete the
+confirmation promptly. Preserve the pilot while investigating. For authorized
+read-only diagnostics on the VPS, systemctl and timedatectl commands follow.
+The audit records actions and times. It omits the OTP rejection reason.
+
+  systemctl is-active blackswan caddy
+  timedatectl
+  sha256sum /etc/blackswan/update-public.pem
+  python3 - <<'PY'
+import sqlite3
+db = sqlite3.connect('file:/var/lib/blackswan/data/profiles.db?mode=ro', uri=True)
+for row in db.execute("""
+SELECT datetime(a.time/1000,'unixepoch'), a.action
+FROM audit a JOIN users u ON a.user_id=u.id
+WHERE u.role='owner'
+AND a.action IN ('verification-failed','desktop-rejected','desktop-publish','sign-in')
+ORDER BY a.time DESC LIMIT 15
+"""):
+    print(*row)
+db.close()
+PY
+
+07   OPEN ITEMS FOR ENGINEERING
+
+  • Test clean-profile setup, shortcut creation, repeat launch and remembered
+    session after a real automatic update. 5.6.2 remembered login was seen.
+    The later production automatic restart was confirmed separately. No
+    evidence was provided for Windows-native PowerShell compilation, forced
+    install failure on real Windows or a full production restore.
+  • Add a controlled, signed in-place setup upgrade path if required. Keep
+    rejection of unknown EXEs, wrong signers, incompatible builds and
+    unsigned downgrades. Test 5.6.2 to a later setup with backup and recovery.
+    Routine upgrades should use the built-in updater.
+  • Improve the duplicate Publish/Withdraw field labels, clarify MFA retry
+    behavior and record diagnostic categories privately without logging codes.
+  • Review server/updates.mjs report() before scaling. The current expression
+    !compare(...) >= 0 evaluates as a boolean compared with zero. It charges
+    every valid report to the shared fleet-new limit. Treat this as a source
+    review finding, unrelated to the observed OTP rejection. Restore the
+    intended new-registration check and add a regression test for existing
+    device reports when the registration quota is exhausted. No patch was
+    deployed by this documentation revision.
+  • Verify external backup scheduling, monitoring, list membership recovery,
+    alert delivery and operational sending limits with the owner. Test all
+    sending workflows using stubs. Do not run live campaigns for validation.
+
+08   REPRODUCIBLE TESTS AND BUILD COMMANDS
+
+From the extracted developer root on a disposable Linux VM with Node 24, Python
+3.11+, Mono including mcs, WinForms, Drawing and Microsoft.CSharp, Bash and
+Chromium. Use a clean checkout. Avoid production credentials.
+  sha256sum -c SHA256SUMS.txt
+  python3 -m venv .venv
+  source .venv/bin/activate
+  python3 -m pip install playwright
+  python3 -m playwright install chromium
+  export CHROME_BIN=$(python3 -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()")
+  bash rollout/suite/test.sh
+The suite uses disposable keys, stubs and a synthetic 5.6.1 baseline. No VPS is
+needed. Run optional Windows source builds with PowerShell 7, Node 24 and .NET
+Framework on a test machine.
+  pwsh -File .\tools\build.ps1 -Version 5.6.3
+  pwsh -File .\tools\build.ps1 -Version 5.6.4
+To reproduce the private builders after test.sh, from Linux in a clean output
+directory under the source root use
+  python3 rollout/windows563/pack.py build/suite/5.6.3 build/Owner563
+  python3 rollout/windows564/pack.py build/suite/5.6.4 build/Owner564
+For different versions update assembly tokens, scripts, identity, Node version
+constant in the desktop build only and builder names. Never reissue changed
+bytes under a published version. After hosted edits regenerate
+rollout/suite/versions.json for a NEW version, retaining the approved prior
+hashes. Adapt upgrade.py version gates and rehearse before use. Copy server/,
+versions.json and upgrade.py only to Hostinger/ and regenerate SHA256SUMS.txt
+there. Never deploy developer or Windows directories.
+
+09   ARCHIVED 5.6.1 TO 5.6.3 SERVER PROCEDURE • ALREADY COMPLETED
+
+Historical reference only. Do not run these write commands on the current
+server. For a future upgrade, adapt the baseline, target hashes, script,
+backup paths and recovery checks for that release. Use a fresh staging
+directory, protect against local changes, and rehearse with synthetic data.
+The old helper deliberately rejects the already-upgraded production state.
+Run commands individually. Stop on any failed check.
+
+Confirm no active campaigns, uploads or staff changes. Schedule downtime. Take
+a new VPS snapshot. Keep a second SSH session open. Stop at any unexpected
+result. These commands assume the previous installation layout. The runbook
+uses the existing public key on the VPS. Never transfer the private key.
+Windows PowerShell from the parent directory of Hostinger. Substitute the
+private connection details supplied by the owner.
+  $vps = Read-Host "Enter the owner-confirmed SSH destination (user@host)"
+  Test-Path .\Hostinger\upgrade.py
+  ssh $vps "mkdir -m 700 /root/bs563"
+  scp -r .\Hostinger "$($vps):/root/bs563/"
+VPS as root
+  cd /root/bs563/Hostinger
+  sha256sum -c SHA256SUMS.txt
+  cp /etc/blackswan/update-public.pem .
+  python3 -I upgrade.py check
+Require recognized 5.6.1, PASS and public PEM SHA256
+c2f0a544d9e02bda1d9ba82a0873cd2a0f53d6031f2fb1e1d08215f70ab67c3f.
+  systemctl stop blackswan
+  python3 -I upgrade.py backup
+  export GPG_TTY=$(tty)
+  set -o pipefail
+  umask 077
+  tar -C /var/backups -cf - blackswan-before-563 | gpg --symmetric --cipher-algo AES256 --output /root/Before563.tar.gpg
+  gpg --no-symkey-cache --decrypt /root/Before563.tar.gpg | tar -tf - >/dev/null && echo VERIFIED
+  sha256sum /root/Before563.tar.gpg
+Keep the passphrase separate. Require VERIFIED. In PowerShell
+  $dest = "$env:USERPROFILE\Downloads\Before563.tar.gpg"
+  scp "$($vps):/root/Before563.tar.gpg" "$dest"
+  Get-FileHash -LiteralPath $dest -Algorithm SHA256
+Match the full hash. Secure the encrypted copy offsite. Only after approval and
+backup comparison, on the VPS
+  cd /root/bs563/Hostinger
+  python3 -I upgrade.py apply
+Enter APPLY-563 when prompted. Require Code switched.
+  systemctl start blackswan
+  systemctl is-active blackswan caddy
+  sleep 15
+  python3 -I upgrade.py verify
+Require both active and all compared tables matching. Inspect logs locally if
+needed with journalctl -u blackswan -n 40 --no-pager. Never paste credentials.
+Verify owner login, existing clients, lists and permissions at
+https://app.blackswansystem.tech before publication. A hosted version stays at
+5.6.3 when the desktop shows 5.6.4.
+
+10   FAILURE AND ROLLBACK
+
+The live server has accepted writes and publication since the migration.
+Do not use a simple directory swap or roll back the database now. Prefer a
+forward fix. Preserve evidence, verify a new recovery copy and reconcile
+all later writes before any owner-authorized restoration.
+
+For a faulty desktop release, withdraw the offer to stop new downloads.
+Withdrawal does not change installed copies. An older server may ignore a
+pilot restriction, so remove any active pilot or isolate public access before
+considering server recovery. Never erase desktop-highest.txt or device keys.
+
+Desktop rollback is a separate, global release decision requiring a prior
+published build, offline signed rollback approval and fresh MFA. The signing
+utility takes the current release version and the prior signed EXE. Execute
+only from the private signing directory on the offline PC after approval.
+  node "$signerPath" rollback "$currentVersion" "$priorSignedExe"
+Set these three PowerShell variables locally after verifying the target.
+The selected 5.6.3 bootstrap was installed manually. Its presence on disk
+does not make it a previously published rollback target. Check release
+history and compatibility. A rollback to 5.6.2 loses targeted delivery.
+
+The following emergency directory commands were reserved ONLY for the
+immediate 5.6.3 switch before new writes or publication. That window has
+closed. These are historical references for a future reviewed runbook.
+  systemctl stop blackswan
+  test -d /opt/blackswan.pre563 && test ! -e /opt/blackswan.failed563 && mv /opt/blackswan /opt/blackswan.failed563 && mv /opt/blackswan.pre563 /opt/blackswan
+Only if both moves succeeded
+  systemctl start blackswan
+  systemctl is-active blackswan caddy
+
+11   SOURCE CHANGE INDEX AND ISOLATED TEST EVIDENCE
+
+Source commit 8ca6aad19bf1e1685b8cb89282323d66756a02af
+ SHA256SUMS.txt                           |   45 +-
+ START_HERE.md                            |    4 +
+ docs/CHANGES.md                          |    3 +
+ docs/SUITE.txt                           |   83 +++
+ rollout/suite/base/Node-LICENSE.rtf      |  665 ++++++++++++++++++
+ rollout/suite/base/WebView2Loader.dll    |  Bin 0 -> 136080 bytes
+ rollout/suite/base/node.gz               |  Bin 0 -> 36256875 bytes
+ rollout/suite/build.sh                   |   17 +
+ rollout/suite/prior/server/app.mjs       | 1114 ++++++++++++++++++++++++++++++
+ rollout/suite/prior/server/brand.png     |  Bin 0 -> 8254 bytes
+ rollout/suite/prior/server/client.mjs    |  131 ++++
+ rollout/suite/prior/server/dashboard.mjs |  920 ++++++++++++++++++++++++
+ rollout/suite/prior/server/restore.mjs   |   30 +
+ rollout/suite/prior/server/trust.mjs     |   60 ++
+ rollout/suite/prior/server/updates.mjs   |  207 ++++++
+ rollout/suite/rehearse.py                |   67 ++
+ rollout/suite/test.sh                    |   25 +
+ rollout/suite/upgrade.py                 |  169 +++++
+ rollout/suite/versions.json              |   35 +
+ rollout/windows563/README.txt            |   17 +-
+ rollout/windows563/pack.py               |    4 +-
+ rollout/windows564/Build-564.cmd         |   15 +
+ rollout/windows564/README.txt            |    4 +
+ rollout/windows564/finish.mjs            |   67 ++
+ rollout/windows564/pack.py               |   17 +
+ server/app.mjs                           |  114 +--
+ server/client.mjs                        |    9 +-
+ server/dashboard.mjs                     |  115 ++-
+ server/updates.mjs                       |   48 +-
+ tests/Legacy.cs                          |    9 +
+ tests/migration563.py                    |   81 +++
+ tests/smoke.mjs                          |   30 +-
+ tests/suite.py                           |   35 +
+ tests/updates.mjs                        |   26 +-
+ tools/build.ps1                          |    3 +-
+ 35 files changed, 4049 insertions(+), 120 deletions(-)
+
+Isolated test log summary from the original development run
+PASS version, owner setup, login, empty grid, new client
+PASS lists, deduplication, suppression, recipient cap, wave, employee tab restrictions
+PASS automatic initial backup and offline restore into separate empty folder
+PASS browser Excel import, lists, client navigation, employee defaults
+PASS TrimEnd(Char[])
+PASS Split(Char[])
+PASS fresh install, repeat install, saved team address
+PASS simulated 5.5 upgrade, data and alternate settings preserved
+PASS TrimEnd(Char[])
+PASS Split(Char[])
+PASS fresh install, repeat install, saved team address
+PASS simulated 5.5 upgrade, data and alternate settings preserved
+PASS installer embeds the signed desktop and pins its checksum, setup is not a desktop release
+PASS owner permission grant, authorized admin, restricted admin, employee, anonymous and CSRF checks
+PASS device binding, owner-only security, missing and reused release codes denied
+PASS staged isolation, invalid bytes, wrong version, duplicates, optional and mandatory publication
+PASS selected PC, excluded PC, anonymous feed and binary denial
+PASS download, interruption, corruption, rollback on simulated launch failure, replacement, status reports
+PASS signed rollback, downgrade rejection, withdrawal, permissions and audit history
+PASS optional deferral and hosted redirect, automatic mandatory download, progress, unsupported OS recovery
+PASS key mismatch and source drift denied
+PASS - server 5.6.3, new snapshot and all 16 compared business tables match. Review Management Suite.
+PASS offline copy, stage, code switch, started new server and compared business data
+PASS prior Update Center grant, release history and device record
+PASS Team 5.6.1 to 5.6.3 synthetic hosted data, access, sender secret, opt-outs, campaign, messages and remembered session after mandatory enrollment
+
+12   PACKAGE SHA-256 • archives verified again during handover update
+74a2ebf944c462acd4f5e151c4bc48203ad0cb30303ba3acc8aa07b79c1c02b4  BlackSwan_Hostinger_563.zip
+2209c0b961a1d66082a89e4b8e23ab53a44210d9f3fe450846175a36a2f94445  BlackSwan_Master_563_564.zip
+8866194b21c44fe9725503bbef134f4bea78902dd728de8bf9e9a8662d446416  BlackSwan_Owner_563.zip
+a86a505403f365ddd10cf9c393ea38fce314a57ceea98590c2cd0a2b63e3790e  BlackSwan_Owner_564.zip

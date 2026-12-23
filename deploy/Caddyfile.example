@@ -1,0 +1,4 @@
+# Reference only. Compare with the live site block. Preserve other domains.
+app.blackswansystem.tech {
+    reverse_proxy 127.0.0.1:8788
+}
