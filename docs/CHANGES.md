@@ -51,3 +51,10 @@ Windows changes | embedded server/app.mjs, desktop/Desktop.cs and installer/Setu
 * The 5.6.5 desktop recognizes the updater's existing BS_NEW and BS_BOOT_ID restart signal. The hosted bridge separates the local port from the routing hint. /resume?afterUpdate=1 accepts an existing valid cookie and approved device, keeping current client access if still permitted. This marker authenticates nobody. No new password storage, session expiry extension or automatic login after revocation. Ordinary reopen with Remember this PC off still signs out. If the WebView discarded the temporary cookie when the process closed, reauthentication is necessary. Enable Remember this PC on trusted employee PCs before the pilot for durable sessions. Already signed-out users must log in once.
 * Deploy hosted code first. Hosted UI and access policy apply after refresh. Publish the signed Windows payload separately for the startup behavior. No future EXE needed for purely hosted changes.
 
+
+## 23 December 2026 | Engineering workflow · issue #3
+
+- Added a read-only Linux workflow and local runner for seven isolated suites. Updated fixture expectations for owner MFA, staff approval, explicitly granted tabs, opt-in demo data and campaign list checkboxes. Added non-remembered session checks across update and normal restart.
+- Replaced the pending collaboration note with evidence for both directions. Linked shared issue queues, ownership and review steps from the handoff and PR template.
+- Local suites and the [first GitHub run](https://github.com/ridhamohammedd/blackswan-whatsapp-marketing/actions/runs/51378348347) passed on the test changes. Windows rollout evidence remains on issue #4.
+- No product version, runtime, API, database, release or deployment changes. Rollback by reverting the workflow PR through review. No customer data restoration needed.

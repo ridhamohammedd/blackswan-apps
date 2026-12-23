@@ -64,12 +64,20 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
   expect(page.locator('#wave-used')).to_have_text('3')
   expect(page.locator('#wave-pending')).to_have_text('1')
   expect(page.locator('#wave-blocked')).to_have_text('1')
+  def apply_list(name):
+   picker=page.locator('.wave-new form[method=get]')
+   for choice in picker.locator('input[name=source]').all():
+    choice.set_checked(choice.get_attribute('value')==name)
+   picker.get_by_role('button',name='Apply lists and preview').click()
+   page.wait_for_url(url+'&source='+name)
+   expect(form.locator('input[name=source]')).to_have_value(name)
   previous=form.locator('[name=previous]').input_value()
-  form.locator('[name=source]').select_option('Store')
+  apply_list('Store')
   expect(form.locator('button')).to_be_disabled()
-  form.locator('[name=source]').select_option('Online')
+  apply_list('Online')
   expect(page.locator('#wave-size')).to_have_text('4')
-  expect(page.locator('#wave-used')).to_have_text('0')
+  # The first Store recipient also belongs to Online and must stay excluded.
+  expect(page.locator('#wave-used')).to_have_text('1')
   form.locator('[name=order]').select_option('newest')
   form.locator('[name=audience]').fill('2')
   expect(page.locator('#wave-size')).to_have_text('2')
@@ -90,7 +98,7 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
   assert numbers()==['9647701234561','9647701234569','9647701234568'],numbers()
   assert sql("SELECT phone FROM jobs WHERE status='pending' AND wave=1")==[('9647701234564',)]
   snap('waves')
-  form.locator('[name=source]').select_option('Store')
+  apply_list('Store')
   form.locator('[name=move_pending]').check()
   expect(page.locator('#wave-size')).to_have_text('1')
   form.locator('button').click()
@@ -113,7 +121,7 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
   expect(page.locator('tbody tr')).to_have_count(4)
   expect(form.locator('button')).to_be_disabled()
   assert not errors,errors
-  print('PASS migration, sources, overlapping imports, pending transfers, stale requests, independent sends, interrupted/rejected sends, opt-outs, CSV, restart and mobile')
+  print('PASS wave restart, sources, overlapping imports, pending transfers, stale requests, independent sends, interrupted/rejected sends, opt-outs, CSV, restart and mobile')
  finally:
   if proc.poll() is None:stop()
   browser.close()
