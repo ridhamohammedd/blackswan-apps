@@ -15,6 +15,8 @@ function openProfile(id) {
   database.exec(`
   PRAGMA journal_mode=WAL;
   CREATE TABLE IF NOT EXISTS contacts(phone TEXT PRIMARY KEY, source TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS contact_names(phone TEXT PRIMARY KEY, display TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS batch_info(campaign INTEGER,num INTEGER,title TEXT,author TEXT,exclude_prior INTEGER,PRIMARY KEY(campaign,num));
   CREATE TABLE IF NOT EXISTS customer_lists(name TEXT PRIMARY KEY,notes TEXT,created INTEGER);
   CREATE TABLE IF NOT EXISTS members(phone TEXT,name TEXT,PRIMARY KEY(phone,name));
   CREATE INDEX IF NOT EXISTS list_phones ON members(name,phone);
@@ -26,6 +28,7 @@ function openProfile(id) {
     campaign INTEGER, phone TEXT, status TEXT DEFAULT 'pending', attempted INTEGER, detail TEXT,
     PRIMARY KEY(campaign, phone)
   );
+  CREATE INDEX IF NOT EXISTS jobs_by_phone ON jobs(phone,campaign,status);
   CREATE INDEX IF NOT EXISTS jobs_status ON jobs(campaign, status);
   CREATE INDEX IF NOT EXISTS jobs_attempted ON jobs(attempted);
 
@@ -199,7 +202,7 @@ async function refreshDraft(draft) {
 let lastPoll=0,checking=false,afterId=0;
 async function checkReviews(){
  // Limit automatic lookups per client across all open template windows.
- if(config&&profile.waba&&!running&&!checking&&Date.now()-lastPoll>90000){
+ if(config&&profile.waba&&!running&&!checking&&Date.now()-lastPoll>=90000){
    lastPoll=Date.now();checking=true;
    try{
      const pending=db.prepare("SELECT id,meta_id,waba FROM compositions WHERE waba=? AND status='PENDING' AND meta_id IS NOT NULL ORDER BY (id<=?),id LIMIT 4").all(profile.waba,afterId);
@@ -245,7 +248,7 @@ async function send(phone, template) {
 }
 // A contact has exactly one job per campaign. Only untouched, pending jobs can move.
 function campaignWaves(cid){
- return db.prepare(`SELECT w.*,count(j.phone) audience,
+ return db.prepare(`SELECT w.*,(SELECT title FROM batch_info WHERE campaign=w.campaign AND num=w.num) title,count(j.phone) audience,
    count(CASE WHEN j.status='pending' THEN 1 END) pending,
    count(CASE WHEN j.status='accepted' THEN 1 END) accepted,
    count(CASE WHEN j.status IN ('uncertain','rejected') OR r.failed IS NOT NULL THEN 1 END) issues,
@@ -266,18 +269,30 @@ function audienceGroups(cid,filter){
  const groups=db.prepare(`SELECT c.source,count(*) total,
    sum(s.phone IS NOT NULL) blocked,
    sum(s.phone IS NULL AND j.phone IS NULL) fresh,
-   count(CASE WHEN s.phone IS NULL AND j.status='pending' AND j.attempted IS NULL THEN 1 END) movable
+   count(CASE WHEN s.phone IS NULL AND j.status='pending' AND j.attempted IS NULL THEN 1 END) movable,
+   sum(s.phone IS NULL AND j.phone IS NULL AND ${priorAudience}) reserved,
+   sum(s.phone IS NULL AND j.status='pending' AND j.attempted IS NULL AND ${priorAudience}) overlap
    FROM contacts c LEFT JOIN suppressed s ON s.phone=c.phone
    LEFT JOIN jobs j ON j.campaign=? AND j.phone=c.phone
-   WHERE ${listFilter} GROUP BY c.source ORDER BY c.source COLLATE NOCASE`).all(cid,filter,filter);
- const all={source:'',total:0,blocked:0,fresh:0,movable:0};
- for(const g of groups)for(const k of ['total','blocked','fresh','movable'])all[k]+=g[k]||0;
+   WHERE ${listFilter} GROUP BY c.source ORDER BY c.source COLLATE NOCASE`).all(cid,config.sender,cid,config.sender,cid,filter,filter);
+ const all={source:'',total:0,blocked:0,fresh:0,movable:0,reserved:0,overlap:0};
+ for(const g of groups)for(const k of ['total','blocked','fresh','movable','reserved','overlap'])all[k]+=g[k]||0;
  return [all,...groups];
 }
 function sourceOptions(groups){
- return groups.map((g,i)=>`<option value="${escape(g.source)}" data-total="${g.total}" data-fresh="${g.fresh}" data-blocked="${g.blocked}" data-movable="${g.movable}">${i?escape(g.source):'All sources'} · ${g.fresh} new${g.movable?' · '+g.movable+' pending':''}</option>`).join('');
+ return groups.map((g,i)=>`<option value="${escape(g.source)}" data-reserved="${g.reserved}" data-overlap="${g.overlap}" data-total="${g.total}" data-fresh="${g.fresh}" data-blocked="${g.blocked}" data-movable="${g.movable}">${i?escape(g.source):'All sources'} · ${g.fresh} new${g.movable?' · '+g.movable+' pending':''}</option>`).join('');
 }
-function queueWave(form){
+// Optional cross-campaign protection includes reserved and uncertain sends.
+const priorAudience=`EXISTS (SELECT 1 FROM jobs p JOIN campaigns pc ON pc.id=p.campaign
+ WHERE p.phone=c.phone AND pc.demo=0 AND pc.id<>? AND pc.sender=?
+ AND p.status IN ('pending','sending','accepted','uncertain'))`;
+function rememberBatch(form,cid,num,actor){
+ const title=field(form,'batch_name')||'Batch '+num;
+ if(title.length>100)throw Error('Batch names must be 100 characters or fewer.');
+ const author=registry.prepare('SELECT name FROM users WHERE id=?').get(actor)?.name||'Team';
+ db.prepare('INSERT INTO batch_info VALUES(?,?,?,?,?)').run(cid,num,title,author,+form.has('exclude_prior'));
+}
+function queueWave(form,actor){
  const cid=Number(field(form,'id')),limit=Number(field(form,'audience')), {source,filter}=selection(form);
  const move=form.has('move_pending'),newest=field(form,'order')==='newest';
  if(!Number.isSafeInteger(cid)||cid<=0||!/^\d+$/.test(field(form,'audience'))||!Number.isSafeInteger(limit)||limit<0)throw Error('Enter a valid recipient limit.');
@@ -291,15 +306,16 @@ function queueWave(form){
    const result=db.prepare(`INSERT INTO jobs(campaign,phone,wave)
     SELECT ?,c.phone,? FROM contacts c
     LEFT JOIN jobs j ON j.campaign=? AND j.phone=c.phone
-    WHERE ${listFilter} AND NOT EXISTS (SELECT 1 FROM suppressed s WHERE s.phone=c.phone)
+    WHERE ${listFilter} AND NOT EXISTS (SELECT 1 FROM suppressed s WHERE s.phone=c.phone) AND (?=0 OR NOT ${priorAudience})
       AND (j.phone IS NULL OR (?=1 AND j.status='pending' AND j.attempted IS NULL))
     ORDER BY c.rowid ${newest?'DESC':'ASC'} LIMIT ?
     ON CONFLICT(campaign,phone) DO UPDATE SET wave=excluded.wave
-    WHERE jobs.status='pending' AND jobs.attempted IS NULL AND ?=1`).run(cid,num,cid,filter,filter,+move,limit||-1,+move);
+    WHERE jobs.status='pending' AND jobs.attempted IS NULL AND ?=1`).run(cid,num,cid,filter,filter,+form.has("exclude_prior"),cid,c.sender,+move,limit||-1,+move);
    if(db.prepare('SELECT count(*) n FROM jobs WHERE campaign=?').get(cid).n>services.limit('campaign'))throw Error('This wave exceeds the campaign limit.');
    if(!result.changes)throw Error('No eligible contacts for this selection. Choose another source or add new opted-in contacts.');
    if(form.has('expected')&&result.changes!==Number(field(form,'expected')))throw Error('The audience size changed. Review the updated counts and queue again.');
    db.prepare('INSERT INTO waves(campaign,num,source,created,token,ordering) VALUES(?,?,?,?,?,?)').run(cid,num,source,Date.now(),randomUUID(),newest?'Newest first':'Oldest first');
+   rememberBatch(form,cid,num,actor);
    return {label:c.label+' · Wave '+num+' · '+result.changes+' recipients',num,queued:result.changes};
  });
 }
@@ -462,6 +478,7 @@ function deleteCampaign(cid){
       db.prepare('INSERT INTO prior_attempts SELECT attempted FROM jobs WHERE campaign=? AND attempted>?').run(cid,Date.now()-86400000);
       db.prepare('UPDATE messages SET campaign=NULL WHERE campaign=?').run(cid);
     }
+    db.prepare('DELETE FROM batch_info WHERE campaign=?').run(cid);
     db.prepare('DELETE FROM waves WHERE campaign=?').run(cid);
     db.prepare('DELETE FROM jobs WHERE campaign=?').run(cid);
     db.prepare('DELETE FROM campaigns WHERE id=?').run(cid);
@@ -498,7 +515,7 @@ function page(query, session) {
  const drafts=['templates','campaigns','settings'].includes(tab)?db.prepare('SELECT id,name,lang,status,waba,created FROM compositions ORDER BY created DESC,id DESC').all():[];
  const options=drafts.filter(d=>d.status==='APPROVED'&&d.waba===profile.waba).map(d=>`<option value="${d.id}">${escape(d.name)} · ${escape(d.lang)}</option>`).join('');
  const approved=`<label>Approved template<select name="composition"><option value="">Enter a Meta template name</option>${options}</select></label>
- <div class="pair manual"><label>Template name<input name="template" placeholder="weekend_offer"></label><label>Language code<input name="lang" value="en"></label></div>`;
+ <div class="pair manual"><label>Template name<input name="template" placeholder="weekend_offer"></label><label>Language code<input name="lang" value="ar"></label></div>`;
  const eligible=count('SELECT count(*) AS total FROM contacts WHERE phone NOT IN (SELECT phone FROM suppressed)');
  const stopped=count('SELECT count(*) AS total FROM suppressed');
  const heading=(title,extra='')=>`<div class="heading"><h1>${title}</h1><div class="actions">${extra}</div></div>`;
@@ -508,6 +525,8 @@ function page(query, session) {
  const link=(href,label)=>`<a class="btn" href="${href}">${label}</a>`;
  const created=t=>t?new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC':'Earlier version';
  const search=kind=>'<input type="search" class="search" aria-label="Search '+kind+' by name" placeholder="Search '+kind+' by name…">';
+ const batchFields='<fieldset><legend>Audience batch</legend>'+fieldInput('batch_name','Batch name (optional)','','text','maxlength="100" placeholder="Weekend offer · 1"')+
+   '<label><input type="checkbox" name="exclude_prior" checked> Exclude recipients in other campaigns</label><small>Skips queued, in-progress, uncertain and accepted numbers for this sender across saved campaigns. Opt-outs and previous attempts within this campaign are always excluded.</small></fieldset>';
  let content='';
  if(tab==='campaigns'){
    const campaigns=allCampaigns();
@@ -523,11 +542,11 @@ function page(query, session) {
      const groups=enabled?audienceGroups(c.id,selection(query).filter):[];
      const waveRows=history.map(w=>{
        const action=enabled&&!running&&w.pending?`<details class="wave-send"><summary>Send batch</summary>${post('batch',key+hidden('wave',w.num)+hidden('wave_token',w.token)+fieldInput('size','Wave '+w.num+' batch size',Math.min(20,w.pending),'number','min="1" max="'+Math.min(1000,w.pending)+'" required')+fieldInput('confirm','Type SEND to confirm','','text','required autocomplete="off"'),'Send wave '+w.num)}</details>`:'';
-       return `<tr><td><b>Wave ${w.num}</b><small>${created(w.created)}</small></td><td class="namecell">${escape(w.source||'All sources')}<small>${escape(w.ordering)}</small></td><td class="num">${w.audience}</td><td class="num">${w.pending}</td><td class="num">${w.accepted}</td><td class="num">${w.delivered}</td><td class="num">${w.issues}</td><td>${action||(!w.pending?badge(w.audience?'Closed':'Moved'):'')}</td></tr>`;
+       return `<tr><td><b>Wave ${w.num}</b><small>${escape(w.title)}</small><small>${created(w.created)}</small></td><td class="namecell">${escape(w.source||'All sources')}<small>${escape(w.ordering)}</small></td><td class="num">${w.audience}</td><td class="num">${w.pending}</td><td class="num">${w.accepted}</td><td class="num">${w.delivered}</td><td class="num">${w.issues}</td><td>${action||(!w.pending?badge(w.audience?'Closed':'Moved'):'')}</td></tr>`;
      }).join('');
      const composer=enabled&&!running?`<section class="wave-new"><form method="get"><input type="hidden" name="tab" value="campaigns"><input type="hidden" name="settings" value="${c.id}">${listPicker(query.getAll("source"))}<button>Apply lists and preview</button></form><div class="heading"><h2>New wave</h2>${badge('Wave '+(last.num+1))}</div>
        ${post('queue-wave',key+hidden('previous',last.token)+hidden('expected',groups[0].fresh)+
-       query.getAll('source').map(n=>hidden('source',n)).join('')+'<b>Applied lists · '+escape(selection(query).source||'All')+'</b><select hidden id="preview-counts">'+sourceOptions(groups.slice(0,1))+'</select>'+
+       query.getAll('source').map(n=>hidden('source',n)).join('') +batchFields+'<b>Applied lists · '+escape(selection(query).source||'All')+'</b><select hidden id="preview-counts">'+sourceOptions(groups.slice(0,1))+'</select>'+
        '<div class="pair"><label>Import order<select name="order"><option value="oldest">Oldest first</option><option value="newest">Newest first</option></select></label>'+
        fieldInput('audience','Recipient limit',0,'number','min="0" required')+'</div>'+
        '<small>Use 0 for everyone eligible in the selected source.</small>'+
@@ -545,6 +564,12 @@ function page(query, session) {
        (composer?'<div class="grid">'+composer+'</div>':'')+
        `<section><div class="heading"><h2>Wave history</h2>${badge(history.length+(history.length===1?' wave':' waves'))}</div><div class="scroll"><table><thead><tr><th>Wave</th><th>Audience</th><th>Contacts</th><th>Pending</th><th>Accepted</th><th>Delivered</th><th>Issues</th><th>Action</th></tr></thead><tbody>${waveRows}</tbody></table></div><p class="hint">Accepted counts Meta confirmations. Delivered includes read receipts. Each batch sends from its own wave only.</p></section>`;
    }
+   const batches=db.prepare(`SELECT c.label,w.campaign,w.num,w.created,b.title,b.author,count(j.phone) audience,
+      count(CASE WHEN j.status='accepted' THEN 1 END) accepted,
+      count(CASE WHEN j.status='accepted' AND r.stage>=2 THEN 1 END) delivered
+      FROM waves w JOIN campaigns c ON c.id=w.campaign LEFT JOIN batch_info b USING(campaign,num)
+      LEFT JOIN jobs j ON j.campaign=w.campaign AND j.wave=w.num LEFT JOIN receipts r ON r.mid=j.detail
+      WHERE c.demo=0 GROUP BY w.campaign,w.num ORDER BY w.created DESC,w.campaign DESC,w.num DESC`).all();
    const addDemo=campaigns.some(c=>c.demo)?'':post('add-demo','','Add demo campaign','quiet');
    const rows=campaigns.map(c=>{
      const details=['pending','sending','waiting','issues','skipped'].filter(k=>c[k]).map(k=>c[k]+' '+(({waiting:'awaiting receipt',issues:'to review'})[k]||k));
@@ -560,13 +585,15 @@ function page(query, session) {
    content=heading('Campaigns',addDemo+link('/?tab=campaigns','Refresh'))+`<section><div class="heading"><h2>Campaign history</h2><div class="actions">${search('campaigns')+badge(campaigns.length+(campaigns.length===1?' campaign':' campaigns'))}</div></div><p role="status" id="no-match" hidden>No matching campaigns.</p>
    ${rows?`<div class="scroll"><table><thead><tr><th>Campaign</th><th>Sent</th><th>Received</th><th>Read</th><th>Answered</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty('No campaigns yet. Create one below or try the demo.')}
    <p class="hint">Open a campaign to view its chats. Received counts deliveries. Answered counts unique recipients who replied. Live totals use WhatsApp receipts.</p></section>
-   <div class="grid">${can('create')?`<section><div class="heading"><h2>New campaign</h2>${badge(eligible+' eligible')}</div>${post('create',fieldInput('label','Campaign name','','text','required maxlength="100" placeholder="Weekend offer"')+approved+listPicker()+fieldInput('audience','Recipients · use 0 for all eligible contacts','0','number','min="0" required')+'<small>Creating a campaign queues contacts. Review the queue before sending.</small>','Create campaign')}</section>`:''}
-</div>`;
+   <div class="grid">${can('create')?`<section><div class="heading"><h2>New campaign</h2>${badge(eligible+' across all lists')}</div>${post('create',fieldInput('label','Campaign name','','text','required maxlength="100" placeholder="Weekend offer"')+approved+listPicker()+batchFields+fieldInput('audience','Recipients · use 0 for all eligible contacts','0','number','min="0" required')+'<p class="notice" id="batch-preview" aria-live="polite"></p><small>Creating a campaign queues contacts. Review the queue before sending.</small>','Create campaign')}</section>`:''}
+</div><section><div class="heading"><h2>Audience batches</h2>${badge(batches.length+' batches')}</div>
+   ${batches.length?`<div class="scroll"><table><thead><tr><th>Batch</th><th>Created</th><th>Recipients</th><th>Accepted</th><th>Delivered</th><th>Campaign</th><th>Created by</th></tr></thead>
+   <tbody>${batches.map(b=>`<tr><td><b dir="auto">${escape(b.title||'Batch '+b.num)}</b><small>Wave ${b.num}</small></td><td>${created(b.created)}</td><td>${b.audience}</td><td>${b.accepted}</td><td>${b.delivered}</td><td><a href="/?tab=campaigns&amp;settings=${b.campaign}">${escape(b.label)}</a></td><td>${escape(b.author||'—')}</td></tr>`).join('')}</tbody></table></div>`:empty('Create a campaign to queue your first batch.')}</section>`;
  }else if(tab==='templates'){
    const d=query.get('edit')?draftById(Number(query.get('edit'))):null,edit=d?.status==='DRAFT'?d:null;
    const buttonRow=(b={})=>`<div class="button-row"><div class="pair"><label>Action<select name="button_type"><option value="QUICK_REPLY">Quick reply</option><option value="URL"${b.type==='URL'?' selected':''}>Website</option></select></label>${fieldInput('button_label','Label',b.text,'text','required maxlength="25" placeholder="See menu"')}</div><label class="url">Website address<input type="url" name="button_url" value="${escape(b.url)}" placeholder="https://"></label><button class="remove" type="button">Remove</button></div>`;
    const form=post('save-draft',hidden('draft_id',edit?.id||'')+`
-   <div class="pair">${fieldInput('template','Template name',edit?.name,'text','required placeholder="weekend_offer" pattern="[a-z0-9_]+"')+fieldInput('lang','Language code',edit?.lang||'en','text','required')}</div>
+   <div class="pair">${fieldInput('template','Template name',edit?.name,'text','required placeholder="weekend_offer" pattern="[a-z0-9_]+"')+fieldInput('lang','Language code',edit?.lang||'ar','text','required')}</div>
    <label>Message<textarea id="compose-body" dir="auto" name="body" maxlength="1024" required placeholder="Write a message for your customers…">${escape(edit?.body)}</textarea></label>
    <label>Header image · PNG or JPEG up to 5 MB<input type="file" id="compose-file" accept="image/png,image/jpeg"></label><input id="compose-image" type="hidden" name="image">
    ${edit?.image?'<label><input id="remove-image" type="checkbox" name="remove_image"> Remove saved image</label>':''}
@@ -582,7 +609,7 @@ function page(query, session) {
    <section><div class="heading"><h2>Templates · newest first</h2>${search('templates')}</div><p role="status" id="no-match" hidden>No matching templates.</p>${rows?'<div class="scroll"><table><thead><tr><th>Template</th><th>Created</th><th>Meta status</th><th>Actions</th></tr></thead><tbody>'+rows+'</tbody></table></div>':empty('Create your first template above.')}</section>`;
  }else if(tab==='settings'){
    const fields=[['version','Graph API version',profile.version,'text','required placeholder="vXX.0"'],['sender','Phone number ID',profile.sender,'text','required'],['waba','WhatsApp Business Account ID',profile.waba],['app_id','Meta app ID',profile.app_id],['limit','24-hour campaign attempt limit',profile.attempt_limit??250,'number','required min="1" max="100000"'],['inbox_url','External inbox URL',profile.inbox_url,'url']].map(args=>fieldInput(...args)).join('');
-   content=heading('Settings')+`   ${can('import')?`<section><div class="heading"><h2>Import contacts</h2>${link('/contacts.csv?profile='+id,'Export contacts')+badge(stopped+' opted out')}</div>${post('import','<label>CSV or Excel · phone numbers in column A of Sheet1<input id="csv" type="file" accept=".csv,.xlsx,text/csv"></label><label>Iraqi mobile numbers · one per line<textarea id="phones" name="phones" required placeholder="07XXXXXXXXX"></textarea></label>'+'<input type="hidden" id="list-file" name="filename"><label>Notes (optional)<textarea name="notes" maxlength="500"></textarea></label>','Import contacts')}<h3>Customer lists</h3>${db.prepare('SELECT l.*,count(m.phone) n FROM customer_lists l JOIN members m ON l.name=m.name GROUP BY l.name ORDER BY created DESC').all().map(l=>'<article><b>'+escape(l.name)+'</b> · '+l.n+'<small>'+escape(l.notes)+'</small></article>').join('')}</section>`:''}<div class="grid"><div>
+   content=heading('Settings')+`   ${can('import')?`<section><div class="heading"><h2>Import contacts</h2>${link('/contacts.csv?profile='+id,'Export contacts')+badge(stopped+' opted out')}</div>${post('import','<label>CSV or Excel · Sheet1 · phone in A, optional name in B<input id="csv" type="file" accept=".csv,.xlsx,text/csv"></label><label>Iraqi mobile numbers · one per line, optional comma and name<textarea id="phones" name="phones" required placeholder="07XXXXXXXXX"></textarea></label>'+'<input type="hidden" id="list-file" name="filename"><label>Notes (optional)<textarea name="notes" maxlength="500"></textarea></label>','Import contacts')}<h3>Customer lists</h3>${db.prepare('SELECT l.*,count(m.phone) n FROM customer_lists l JOIN members m ON l.name=m.name GROUP BY l.name ORDER BY created DESC').all().map(l=>'<article><b>'+escape(l.name)+'</b> · '+l.n+'<small>'+escape(l.notes)+'</small></article>').join('')}</section>`:''}<div class="grid"><div>
    ${can('social')?`<section><h2>Client profile</h2><p>Only administrators can edit these header links.</p>${post('social',services.clientFields(session,profile),'Save profile')}</section>`:''}
    ${services.addClient(session)}
    ${can('test')?'<section><h2>Test a template</h2>'+post('test',fieldInput('phone','Test number','','tel','required')+approved,'Send test')+'</section>':''}
@@ -595,7 +622,7 @@ function page(query, session) {
    const mode=['read','unread','unanswered'].includes(query.get('state'))?query.get('state'):'all';
    const base=camp?'&amp;campaign='+cid:'';
    const filter=base+'&amp;state='+mode;
-   const threads=cid&&!camp?[]:db.prepare(`SELECT m.phone,m.sender,min(seq) thread,max(contact) name,max(stamp) recent,sum(outgoing=0 AND seen=0) unread,max(demo) demo,
+   const threads=cid&&!camp?[]:db.prepare(`SELECT m.phone,m.sender,min(seq) thread,coalesce((SELECT display FROM contact_names WHERE phone=m.phone),max(contact)) name,max(stamp) recent,sum(outgoing=0 AND seen=0) unread,max(demo) demo,
     max(CASE WHEN outgoing=0 THEN stamp END) incoming,
     max(CASE WHEN outgoing=1 AND direct=1 THEN stamp END) answered
     FROM messages m WHERE (?=0 OR EXISTS(SELECT 1 FROM messages x WHERE x.campaign=? AND x.phone=m.phone AND x.sender=m.sender))
@@ -618,18 +645,18 @@ function page(query, session) {
         ['audio','video'].includes(m.kind)?'<'+m.kind+' controls preload="none" src="'+url+'"></'+m.kind+'>':
         m.kind?'<a href="'+url+'" download>Download attachment</a>':
         m.composition&&m.outgoing&&!m.direct&&m.body.startsWith('[Image]')?'<img loading="lazy" src="/sent-image?profile='+id+'&amp;seq='+m.seq+'" alt="Template image">':'';
-       return `<div class="bubble ${m.outgoing?'out':''}">${m.label&&!m.direct&&m.outgoing?'<small>'+escape(m.label)+'</small>':''}${media}<div dir="auto">${escape(m.body)}</div><small>${new Date(m.stamp).toISOString().slice(0,16).replace('T',' ')} UTC ${state}</small></div>`;
+       return `<div data-seq="${m.seq}" class="bubble ${m.outgoing?'out':''}">${m.label&&!m.direct&&m.outgoing?'<small>'+escape(m.label)+'</small>':''}${media}<div dir="auto">${escape(m.body)}</div><small>${new Date(m.stamp).toISOString().slice(0,16).replace('T',' ')} UTC ${state}</small></div>`;
      }).join('');
      const key=hidden('thread',current.thread)+hidden('campaign',cid||0)+hidden('state',mode);
      const incoming=messages.filter(m=>!m.outgoing).at(-1);
-     chat=`<div class="pane"><div class="heading"><h2>${name(current)}</h2>${current.unread?post('seen',key,'Mark as read','quiet'):''}</div>
+     chat=`<div class="pane" data-thread="${current.thread}"><div class="heading"><h2>${name(current)}</h2>${current.unread?post('seen',key,'Mark as read','quiet'):''}</div>
      <div class="log">${bubbles}</div>
      ${current.demo?'<p class="hint">Demo chat · replies stay on this device or team server.</p>':''}
      ${incoming&&can('reply')?(current.demo||Date.now()-incoming.stamp<86400000?post('reply',key+'<input aria-label="Reply" name="reply" required maxlength="4096" placeholder="Write a reply…">',current.demo?'Reply in demo':'Send reply','reply'):'<small>The reply window has closed.</small>'):''}</div>`;
    }
    content=heading('WhatsApp chats',(cid?link('/?tab=conversations','All chats'):'')+link('/?tab=conversations'+filter+(current?'&amp;thread='+current.thread:''),'Refresh')+(profile.inbox_url?'<a class="btn" target="_blank" rel="noopener noreferrer" href="'+escape(profile.inbox_url)+'">External inbox ↗</a>':''))+
    (camp?`<p class="notice">${escape(camp.label)} · ${chats.length} chats · Showing the full recorded thread for each recipient.</p>`:'')+
-   segments+(list?`<section class="inbox"><div class="threads"><input id="find-chat" aria-label="Find a chat" placeholder="Find a chat…" type="search">${list}</div>${chat}</section>`:empty(mode!=='all'?'No '+mode+' chats.':cid?'No recorded chats for this campaign.':'No messages recorded yet.'))+
+   `<div id="live-inbox" data-profile="${escape(id)}">`+segments+(list?`<section class="inbox"><div class="threads"><input id="find-chat" aria-label="Find a chat" placeholder="Find a chat…" type="search">${list}</div>${chat}</section>`:empty(mode!=='all'?'No '+mode+' chats.':cid?'No recorded chats for this campaign.':'No messages recorded yet.'))+'</div><small id="sync-note" role="status"></small>'+
    (can('suppress')?'<section><details><summary>Manage opt-outs</summary>'+post('suppress','<label>One phone number per line<textarea name="phones" required></textarea></label>','Block future sends')+'</details></section>':'');
  }
  return (running?`<p class="notice" role="status">Request in progress… <a href="/?tab=${tab}">Refresh</a></p>`:'')+(running?post('stop','','Stop after current message'):'')+content;
@@ -673,9 +700,22 @@ async function action(route, form, actor, token) {
        db.prepare('INSERT INTO customer_lists VALUES(?,?,?)').run(source,notes,Date.now());
       }
       const member=db.prepare('INSERT OR IGNORE INTO members VALUES(?,?)');
+      const saveName=db.prepare('INSERT INTO contact_names VALUES(?,?) ON CONFLICT(phone) DO UPDATE SET display=excluded.display');
+      let nameFirst=false,first=true;
       for (const line of lines) {
         if (!line.trim()) continue;
-        const phone = normalize(line.trim().replace(/^"(.*)"$/, '$1'));
+        // A quote-aware pair, including Excel CSV and pasted tabs.
+        const pair=line.trim().match(/^(?:"((?:[^"]|"")*)"|([^,;\t"]*))(?:[,;\t](?:"((?:[^"]|"")*)"|([^,;\t"]*)))?(?:[,;\t].*)?$/);
+        if(!pair){invalid++;continue;}
+        let a=(pair[1]??pair[2]).replaceAll('""','"').trim(),b=(pair[3]??pair[4]??'').replaceAll('""','"').trim();
+        if(first&&importing){
+          first=false;
+          const header=/^(?:phone(?: number)?|mobile|number|رقم الهاتف|الهاتف|الرقم|رقم)$/i;
+          if(header.test(a)||header.test(b)){nameFirst=header.test(b);continue;}
+        }
+        if(importing&&(nameFirst||(!normalize(a)&&normalize(b)&&!/\d/.test(a))))[a,b]=[b,a];
+        const phone=normalize(a);
+        if(importing&&phone&&b)saveName.run(phone,b.slice(0,150));
         if (!phone) { invalid++; continue; }
         added += Number(importing ? insert.run(phone, source).changes : insert.run(phone).changes);
         if(importing)memberCount+=Number(member.run(phone,source).changes);
@@ -737,7 +777,7 @@ async function action(route, form, actor, token) {
     return;
   }
   if(route==='/queue-wave'){
-    const result=queueWave(form);
+    const result=queueWave(form,actor);
     notify('Wave '+result.num+' queued for '+result.queued+' contacts. Confirm a batch in Wave history to send.');
     return result;
   }
@@ -765,7 +805,8 @@ async function action(route, form, actor, token) {
       const id = db.prepare('INSERT INTO campaigns(label,template,lang,sender,composition,created) VALUES (?,?,?,?,?,?)').run(label,template.name,template.language.code,config.sender,composition || null,Date.now()).lastInsertRowid;
       const {source,filter}=selection(form);
       db.prepare("INSERT INTO waves VALUES(?,1,?,?,?,'Oldest first')").run(id,source,Date.now(),randomUUID());
-      const queued = db.prepare("INSERT INTO jobs(campaign,phone) SELECT ?,phone FROM contacts c WHERE "+listFilter+" AND phone NOT IN (SELECT phone FROM suppressed) ORDER BY rowid LIMIT ?").run(id,filter,filter,limit || -1).changes;
+      rememberBatch(form,id,1,actor);
+      const queued = db.prepare("INSERT INTO jobs(campaign,phone) SELECT ?,phone FROM contacts c WHERE "+listFilter+" AND phone NOT IN (SELECT phone FROM suppressed) AND (?=0 OR NOT "+priorAudience+") ORDER BY rowid LIMIT ?").run(id,filter,filter,+form.has("exclude_prior"),id,config.sender,limit || -1).changes;
       if(queued>services.limit('campaign'))throw Error('Reduce the audience to the campaign limit.');
       if (!queued) throw Error('Import eligible contacts first.');
       return queued;
@@ -787,9 +828,21 @@ async function action(route, form, actor, token) {
 }
 return {
   busy:()=>running,page, action, draftById, stats, ingest, attachment,templateEvent,checkReviews,
+  audiencePreview(form){
+    if(!config)return {error:'Configure this sender first.'};
+    const {filter}=selection(form);
+    const {fresh,reserved,blocked}=audienceGroups(0,filter)[0];
+    return {eligible:fresh,prior:reserved,blocked};
+  },
+  inboxSync(query,session){
+    const v=db.prepare('SELECT total_changes() changes, (SELECT data_version FROM pragma_data_version) external').get();
+    const revision=[v.changes,v.external,Math.floor(Date.now()/60000),services.maskPhones(session),services.allowed(session,'reply')].join('-');
+    if(query.get('revision')===revision)return {revision};
+    return {revision,html:page(query,session)};
+  },
   contactsCSV(){
    const cell=v=>'"'+String(v??'').replace(/^(?=\s*[=+@\-\t\r])/,"'").replaceAll('"','""')+'"';
-   return ['phone,source,opted_out',...db.prepare('SELECT phone,source,phone IN (SELECT phone FROM suppressed) blocked FROM contacts ORDER BY phone').all().map(r=>[r.phone,r.source,r.blocked?'yes':'no'].map(cell).join(','))].join('\r\n');
+   return ['phone,name,source,opted_out',...db.prepare('SELECT phone,(SELECT display FROM contact_names WHERE phone=contacts.phone) display,source,phone IN (SELECT phone FROM suppressed) blocked FROM contacts ORDER BY phone').all().map(r=>[r.phone,r.display,r.source,r.blocked?'yes':'no'].map(cell).join(','))].join('\r\n');
   },
   sentImage(seq){return db.prepare(`SELECT d.image,d.mime FROM messages m JOIN campaigns c ON m.campaign=c.id
     JOIN compositions d ON c.composition=d.id WHERE m.seq=? AND m.outgoing=1 AND m.direct=0`).get(seq);},
@@ -806,6 +859,81 @@ return { workspace, activeTab, tabs, busy:()=>[...workspaces.values()].some(w=>w
 function dashboardScript() {
   startPresence();
   const $=selector=>document.querySelector(selector);
+  const preset=$('#employee-preset');
+  preset?.addEventListener('change',()=>{
+    const choice=preset.value,form=preset.form;
+    if(!choice)return;
+    const rights=['tab_clients','tab_profile','tab_conversations','monitor','send'];
+    if(choice!=='inbox')rights.push('tab_campaigns','tab_templates','templates','contacts');
+    if(form.elements.role)form.elements.role.value='employee';
+    for(const input of form.querySelectorAll('[name=cap]'))input.checked=rights.includes(input.value);
+    for(const input of form.querySelectorAll('[name=client_id]'))input.checked=input.value===preset.selectedOptions[0].dataset.client;
+  });
+  preset?.form.addEventListener('change',e=>{
+    if(['cap','client_id','role'].includes(e.target.name))preset.value='';
+  });
+  const inbox=$('#live-inbox');
+  document.addEventListener('input',e=>{
+    if(e.target.id!=='find-chat')return;
+    const term=e.target.value.trim().toLowerCase();
+    document.querySelectorAll('.thread').forEach(t=>{t.hidden=!t.textContent.toLowerCase().includes(term);});
+  });
+  if(inbox){
+    let revision='',busy=false;
+    async function syncInbox(){
+      if(document.hidden||busy)return;
+      busy=true;
+      try{
+        const q=new URLSearchParams(location.search);
+        const thread=inbox.querySelector('.pane')?.dataset.thread;
+        if(thread)q.set('thread',thread);
+        q.set('revision',revision);
+        q.set('csrf',$('meta[name="bs-csrf"]').content);
+        q.set('profile_id',inbox.dataset.profile);
+        const res=await fetch('/inbox-sync',{method:'POST',body:q,signal:AbortSignal.timeout(15000)});
+        if(!res.ok||res.redirected)throw Error();
+        const data=await res.json();
+        $('#sync-note').textContent='';
+        if(!data.html)return;
+        const fragment=document.createElement('template');
+        fragment.innerHTML=data.html;
+        const next=fragment.content.querySelector('#live-inbox');
+        if(next?.dataset.profile!==inbox.dataset.profile)throw Error();
+        const old=inbox.querySelector('.pane'),fresh=next.querySelector('.pane');
+        if(old&&old.dataset.thread!==fresh?.dataset.thread){
+          $('#sync-note').textContent='Chat list changed. Refresh when ready to leave this conversation.';
+          return;
+        }
+        if(!old){
+          inbox.replaceChildren(...next.childNodes);
+          if($('.log'))$('.log').scrollTop=$('.log').scrollHeight;
+        }
+        else{
+          const log=old.querySelector('.log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<60;
+          const scroll=log.scrollTop,side=$('.threads'),top=side.scrollTop;
+          const existing=new Map(Array.from(log.children,b=>[b.dataset.seq,b]));
+          for(const [index,b] of Array.from(fresh.querySelector('.log').children).entries()){
+            const prev=existing.get(b.dataset.seq);
+            if(!prev)log.insertBefore(b,log.children[index]||null);
+            else if(!prev.isEqualNode(b))prev.replaceWith(b);
+          }
+          log.scrollTop=bottom?log.scrollHeight:scroll;
+          old.querySelector('.heading').replaceWith(fresh.querySelector('.heading'));
+          if(!old.querySelector('.reply')&&fresh.querySelector('.reply'))old.append(fresh.querySelector('.reply'));
+          inbox.querySelector('.segments').replaceWith(next.querySelector('.segments'));
+          side.querySelectorAll('.thread').forEach(a=>a.remove());
+          side.append(...next.querySelectorAll('.thread'));
+          $('#find-chat').dispatchEvent(new Event('input'));
+          side.scrollTop=top;
+        }
+        revision=data.revision;
+      }catch{$('#sync-note').textContent='Live updates paused. Retrying…';}
+      finally{busy=false;}
+    }
+    setInterval(syncInbox,5000);
+    document.addEventListener('visibilitychange',syncInbox);
+    window.addEventListener('focus',syncInbox);
+  }
   document.querySelectorAll('[data-href]').forEach(row=>row.addEventListener('click',e=>{
     if(!e.target.closest('form,a,details,button,input,summary')&&!window.getSelection().toString())location.assign(row.dataset.href);
   }));
@@ -814,23 +942,50 @@ function dashboardScript() {
     select.addEventListener('change',check);check();
   });
   if($('.log'))$('.log').scrollTop=$('.log').scrollHeight;
-  $('#find-chat')?.addEventListener('input',e=>{
-    const term=e.target.value.trim().toLowerCase();
-    document.querySelectorAll('.thread').forEach(t=>{t.hidden=!t.textContent.toLowerCase().includes(term);});
-  });
+
   $('.search')?.addEventListener('input',event=>{
     const term=event.target.value.trim().toLowerCase();
     const rows=[...document.querySelectorAll('tr[data-name]')];
     for(const row of rows)row.hidden=!row.dataset.name.toLowerCase().includes(term);
     $('#no-match').hidden=!rows.length||rows.some(row=>!row.hidden);
   });
+  const summary=$('#batch-preview');
+  if(summary){
+    const form=summary.closest('form'),f=form.elements;
+    let counts,request;
+    function display(){
+      if(!counts)return;
+      const skip=f.exclude_prior.checked?counts.prior:0;
+      const available=counts.eligible-skip;
+      const n=Math.min(available,Math.max(0,Number(f.audience.value)||available));
+      summary.textContent=n+' selected · '+available+' available · '+skip+' excluded from other campaigns · '+counts.blocked+' opted out';
+    }
+    async function update(){
+      counts=null;
+      request?.abort();
+      const active=request=new AbortController();
+      summary.textContent='Counting recipients…';
+      const fields=new URLSearchParams();
+      for(const [k,v] of new FormData(form))if(['source','profile_id','csrf'].includes(k))fields.append(k,v);
+      try{
+        const res=await fetch('/audience-preview',{method:'POST',body:fields,signal:active.signal});
+        const data=await res.json();
+        if(active!==request)return;
+        if(data.error){summary.textContent=data.error;return;}
+        counts=data;display();
+      }catch{if(active===request)summary.textContent='Preview unavailable. Review the queue before sending.';}
+    }
+    form.addEventListener('change',e=>e.target.name==='source'?update():display());
+    f.audience.addEventListener('input',display);
+    update();
+  }
   const wave=$('.wave-form');
   if(wave){
     const f=wave.elements;
     function preview(){
       const group=$('#preview-counts').selectedOptions[0].dataset;
       const blocked=Number(group.blocked),pending=Number(group.movable),fresh=Number(group.fresh);
-      const available=fresh+(f.move_pending?.checked?pending:0);
+      const available=fresh-(f.exclude_prior.checked?Number(group.reserved)+(f.move_pending?.checked?Number(group.overlap):0):0)+(f.move_pending?.checked?pending:0);
       const size=Math.min(available,Math.max(0,Number(f.audience.value)||available));
       f.expected.value=size;
       $('#wave-size').textContent=size.toLocaleString('en-US');
@@ -878,16 +1033,18 @@ function dashboardScript() {
       at+=46+u16(at+28)+u16(at+30)+u16(at+32);
     }
     const shared=Array.from(docs.get('xl/sharedStrings.xml')?.querySelectorAll('si')||[],s=>s.textContent);
-    const values=[];
+    const values=new Map();
     for(const c of docs.get('xl/worksheets/sheet1.xml').querySelectorAll('c')){
-      if(!/^A\d+$/.test(c.getAttribute('r')))continue;
+      const ref=/^([AB])(\d+)$/.exec(c.getAttribute('r'));if(!ref)continue;
       if(c.querySelector('f'))throw Error();
       const raw=c.querySelector('v')?.textContent||'';
       let phone=c.getAttribute('t')==='s'?shared[Number(raw)]:(c.querySelector('is')?.textContent||raw);
       if(/^7\d{9}$/.test(phone))phone='0'+phone;
-      if(phone)values.push(phone);
+      const row=values.get(ref[2])||['',''];
+      row[ref[1]==='A'?0:1]=String(phone??'').replace(/[\r\n\t]/g,' ').replaceAll('"','""');
+      values.set(ref[2],row);
     }
-    return values.join('\n');
+    return Array.from(values.values(),([a,b])=>'"'+a+'","'+b+'"').join('\n');
   }
   const csv=$('#csv');
   csv?.addEventListener('change',async()=>{
@@ -911,7 +1068,7 @@ function dashboardScript() {
     polling=true;
     try{
       const fields=new URLSearchParams({csrf:body.form.elements.csrf.value,profile_id:body.form.elements.profile_id.value});
-      const r=await fetch('/review-status',{method:'POST',body:fields});
+      const r=await fetch('/review-status',{method:'POST',body:fields,signal:AbortSignal.timeout(25000)});
       if(!r.ok||r.redirected)return;
       for(const t of await r.json()){
         const pill=document.querySelector('[data-id="'+t.id+'"][data-status]');
@@ -922,6 +1079,7 @@ function dashboardScript() {
     }catch{}finally{polling=false;}
   };
   setInterval(syncReviews,30000);
+  syncReviews();window.addEventListener('focus',syncReviews);
   document.addEventListener('visibilitychange',syncReviews);
   body.form.addEventListener('submit',()=>{
     const submit=body.form.querySelector('button:not([type])');

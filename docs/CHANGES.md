@@ -51,3 +51,11 @@ Windows changes | embedded server/app.mjs, desktop/Desktop.cs and installer/Setu
 * The 5.6.5 desktop recognizes the updater's existing BS_NEW and BS_BOOT_ID restart signal. The hosted bridge separates the local port from the routing hint. /resume?afterUpdate=1 accepts an existing valid cookie and approved device, keeping current client access if still permitted. This marker authenticates nobody. No new password storage, session expiry extension or automatic login after revocation. Ordinary reopen with Remember this PC off still signs out. If the WebView discarded the temporary cookie when the process closed, reauthentication is necessary. Enable Remember this PC on trusted employee PCs before the pilot for durable sessions. Already signed-out users must log in once.
 * Deploy hosted code first. Hosted UI and access policy apply after refresh. Publish the signed Windows payload separately for the startup behavior. No future EXE needed for purely hosted changes.
 
+
+## Shared review #7 — hosted campaign and inbox changes
+- CSV, pasted rows and Sheet1 A/B import optional names. Nonblank names update by normalized phone. Contact CSV includes name as column B. Chat labels prefer imported names.
+- Default ar for manual campaigns and new templates. Saved template languages preserved.
+- Named batches reuse waves. Preview exclusions before limits. Keep campaign uniqueness and suppression. Cross-campaign exclusion defaults on for new UI forms and covers saved non-demo campaigns for the same sender, including reserved and uncertain jobs. Existing jobs unchanged.
+- Campaigns now shows batch history with creator, current membership, acceptance and delivery. Legacy creator unavailable.
+- Visible inbox polls for changes every five seconds. Pending template checks now also run on entry and focus with bounded waits. Preserve drafts.
+- Employee presets use existing permissions. Samer employee targets the accessible workspace named samer. See docs/SERVER_HANDOFF_7.txt.
