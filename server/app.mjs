@@ -24,7 +24,7 @@ const date=t=>t?new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC':'â
 const clientTabs={campaigns:'Campaigns',templates:'Templates',conversations:'WhatsApp chats'};
 const tabsAccess={...clientTabs,clients:'Clients',settings:'Settings',team:'Team',history:'History',profile:'Profile'};
 const caps={addClients:'Add clients',deleteCampaigns:'Delete campaigns',monitor:'Monitor campaigns and messages',send:'Create campaigns and send messages',templates:'Create and submit templates',contacts:'Manage opt-outs',connection:'Edit sender settings'};
-const actions={reply:'send','delete-campaign':'deleteCampaigns','add-demo':'send',stop:'send',test:'send',create:'send','queue-wave':'send',batch:'send','save-draft':'templates','submit-draft':'templates','refresh-draft':'templates','review-status':'templates',import:'contacts',suppress:'contacts',configure:'connection'};
+const actions={'audience-preview':'send',reply:'send','delete-campaign':'deleteCampaigns','add-demo':'send',stop:'send',test:'send',create:'send','queue-wave':'send',batch:'send','save-draft':'templates','submit-draft':'templates','refresh-draft':'templates','review-status':'templates',import:'contacts',suppress:'contacts',configure:'connection'};
 mkdirSync('data',{recursive:true,mode:0o700});
 const db=new DatabaseSync('data/profiles.db');
 db.exec(`
@@ -71,14 +71,14 @@ function navigation(user){
  return c;
 }
 function allowed(s,action){
- const section=['reply','seen'].includes(action)?'conversations':actions[action]==='templates'?'templates':['create','queue-wave','batch','delete-campaign','add-demo','stop'].includes(action)?'campaigns':null;
+ const section=['reply','seen','inbox-sync'].includes(action)?'conversations':actions[action]==='templates'?'templates':['audience-preview','create','queue-wave','batch','delete-campaign','add-demo','stop'].includes(action)?'campaigns':null;
  if(section&&!canView(s,section))return false;
  if(action==='switch-client')return true;
  if(['import','export'].includes(action))return admin(s)&&hasTab(s,'settings');
  if(['configure','social','test','add-client'].includes(action)&&!hasTab(s,'settings'))return false;
  if(action==='add-client')return owner(s)||JSON.parse(s.user.cap).includes('addClients');
  if(action==='social')return admin(s);
- if(action==='seen')return canView(s,'conversations');
+ if(action==='seen'||action==='inbox-sync')return canView(s,'conversations');
  return !!actions[action]&&(admin(s)||JSON.parse(s.user.cap).includes(actions[action]));
 }
 const canView=(s,tab)=>Object.hasOwn(clientTabs,tab)?admin(s)||hasTab(s,tab):hasTab(s,tab);
@@ -630,6 +630,10 @@ function permissions(user,profiles,s){
 }
 function teamPage(s){
  const profiles=clientsFor(s.user);
+  const samer=profiles.find(c=>c.name.trim().toLowerCase()==='samer');
+  const presets='<label>Employee preset<select id="employee-preset"><option value="">Custom</option><option value="inbox">Inbox only</option><option value="marketing">Marketing employee</option>'+
+    (samer?'<option value="samer" data-client="'+esc(samer.id)+'">Samer employee</option>':'')+
+    '</select></label><small>Check assigned clients and permissions before saving. Imports and exports require an administrator.</small>';
  if(!admin(s)){
    const visible=db.prepare('SELECT * FROM users WHERE enabled=1 ORDER BY name').all().map(u=>{
      const shared=clientsFor(u).filter(c=>profiles.some(p=>p.id===c.id));
@@ -652,7 +656,7 @@ function teamPage(s){
     form(s,'/reset-user',id+pass('password','New temporary password'),'Reset password')+'</details>':'')+'</article>';
  }).join('');
  const tickets=db.prepare('SELECT t.*,u.username FROM tickets t JOIN users u ON u.id=t.user_id WHERE reply IS NULL ORDER BY t.id DESC').all().filter(t=>allClients(s.user)||manages(s,getUser(t.user_id)));
- return '<h1>Team</h1><div class="grid"><section><h2>Create team account</h2>'+form(s,'/create-user',input('username','Username')+input('name','Display name')+pass('password','Temporary password')+roles('employee')+permissions(null,profiles,s),'Create account')+'</section>'+
+ return '<h1>Team</h1><div class="grid"><section><h2>Create team account</h2>'+form(s,'/create-user',input('username','Username')+input('name','Display name')+pass('password','Temporary password')+roles('employee')+presets+permissions(null,profiles,s),'Create account')+'</section>'+
  '<section><h2>Open requests</h2>'+(tickets.map(t=>'<article><b>'+esc(t.username)+' Â· '+esc(t.kind)+'</b><p>'+esc(t.message)+'</p>'+form(s,'/resolve-ticket','<input type="hidden" name="id" value="'+t.id+'"><label>Reply<textarea name="reply" maxlength="1500" required></textarea></label>','Reply and close')+'</article>').join('')||'<p>No open requests.</p>')+'</section></div><div class="grid">'+rows+'</div>';
 }
 const backupRoot=process.env.BLACKSWAN_BACKUP_DIR||'backups';
@@ -1051,6 +1055,11 @@ const server=http.createServer(async(req,res)=>{
      return redirect(res,'/');
    }
    if(!selected||data.get('profile_id')!==selected.id)return html(res,layout('Client changed','<section>Client changed. <a href="/choose">Select a client again</a>.</section>',s),409);
+   if(route==='/audience-preview')return json(res,dashboard.workspace(selected.id).audiencePreview(data));
+   if(route==='/inbox-sync'){
+     data.set('tab','conversations');
+     return json(res,dashboard.workspace(selected.id).inboxSync(data,s));
+   }
    if(route==='/review-status')return json(res,await dashboard.workspace(selected.id).checkReviews());
    destination='/?tab='+dashboard.activeTab(data.get('tab'));
    if(route==='/queue-wave'||(data.has('from_settings')&&['/batch','/stop'].includes(route)))destination='/?tab=campaigns&settings='+number(data.get('id'));
