@@ -73,6 +73,7 @@ function navigation(user){
 function allowed(s,action){
  const section=['reply','seen','inbox-sync'].includes(action)?'conversations':actions[action]==='templates'?'templates':['audience-preview','create','queue-wave','batch','delete-campaign','add-demo','stop'].includes(action)?'campaigns':null;
  if(section&&!canView(s,section))return false;
+ if(action==='audience-preview'&&!admin(s))return false;
  if(action==='switch-client')return true;
  if(['import','export'].includes(action))return admin(s)&&hasTab(s,'settings');
  if(['configure','social','test','add-client'].includes(action)&&!hasTab(s,'settings'))return false;
@@ -1065,7 +1066,17 @@ const server=http.createServer(async(req,res)=>{
    if(route==='/queue-wave'||(data.has('from_settings')&&['/batch','/stop'].includes(route)))destination='/?tab=campaigns&settings='+number(data.get('id'));
    if(['/reply','/seen'].includes(route))destination+='&campaign='+Math.max(0,number(data.get('campaign')))+'&thread='+Math.max(0,number(data.get('thread')));
    if(['/reply','/seen'].includes(route)&&['read','unread','unanswered'].includes(data.get('state')))destination+='&state='+data.get('state');
-   const result=await dashboard.workspace(selected.id).action(route,data,s.user.id,s.token);
+   // Staff choose only a count. Reject stale admin forms before any list lookup.
+   if(!admin(s)&&(route==='/create'||route==='/queue-wave')){
+     const keys=new Set(['profile_id','tab','csrf','audience',...(route==='/create'
+       ? ['label','composition','template','lang'] : ['id','previous','from_settings'])]);
+     if([...data.keys()].some(k=>!keys.has(k)))return res.writeHead(403).end('Only a recipient count is permitted.');
+     const count=data.get('audience');
+     if(data.getAll('audience').length!==1||!/^[1-9][0-9]*$/.test(count)||!Number.isSafeInteger(Number(count))||Number(count)>limit('campaign'))
+       return res.writeHead(400).end('Enter a positive recipient count within the campaign limit.');
+     data.set('exclude_prior','1');
+   }
+   const result=await dashboard.workspace(selected.id).action(route,data,s.user.id,s.token,admin(s));
    const kind=({'/create':'campaign-created','/queue-wave':'wave-queued','/save-draft':'template-submitted','/submit-draft':'template-submitted','/delete-campaign':'campaign-deleted','/social':'client-updated'})[route]||route.slice(1);
    audit(s.user.id,kind,selected.id,result?.label||val(data,'label')||val(data,'template')||val(data,'draft_id')||val(data,'id'));
    if(result?.recipientCount)audit(s.user.id,'messages-queued',selected.id,result.recipientCount);

@@ -292,7 +292,7 @@ function rememberBatch(form,cid,num,actor){
  const author=registry.prepare('SELECT name FROM users WHERE id=?').get(actor)?.name||'Team';
  db.prepare('INSERT INTO batch_info VALUES(?,?,?,?,?)').run(cid,num,title,author,+form.has('exclude_prior'));
 }
-function queueWave(form,actor){
+function queueWave(form,actor,listAccess){
  const cid=Number(field(form,'id')),limit=Number(field(form,'audience')), {source,filter}=selection(form);
  const move=form.has('move_pending'),newest=field(form,'order')==='newest';
  if(!Number.isSafeInteger(cid)||cid<=0||!/^\d+$/.test(field(form,'audience'))||!Number.isSafeInteger(limit)||limit<0)throw Error('Enter a valid recipient limit.');
@@ -312,6 +312,7 @@ function queueWave(form,actor){
     ON CONFLICT(campaign,phone) DO UPDATE SET wave=excluded.wave
     WHERE jobs.status='pending' AND jobs.attempted IS NULL AND ?=1`).run(cid,num,cid,filter,filter,+form.has("exclude_prior"),cid,c.sender,+move,limit||-1,+move);
    if(db.prepare('SELECT count(*) n FROM jobs WHERE campaign=?').get(cid).n>services.limit('campaign'))throw Error('This wave exceeds the campaign limit.');
+   if(!listAccess&&result.changes!==limit)throw Error('Cannot queue that many recipients. Try a smaller count or contact an administrator.');
    if(!result.changes)throw Error('No eligible contacts for this selection. Choose another source or add new opted-in contacts.');
    if(form.has('expected')&&result.changes!==Number(field(form,'expected')))throw Error('The audience size changed. Review the updated counts and queue again.');
    db.prepare('INSERT INTO waves(campaign,num,source,created,token,ordering) VALUES(?,?,?,?,?,?)').run(cid,num,source,Date.now(),randomUUID(),newest?'Newest first':'Oldest first');
@@ -516,7 +517,8 @@ function page(query, session) {
  const options=drafts.filter(d=>d.status==='APPROVED'&&d.waba===profile.waba).map(d=>`<option value="${d.id}">${escape(d.name)} · ${escape(d.lang)}</option>`).join('');
  const approved=`<label>Approved template<select name="composition"><option value="">Enter a Meta template name</option>${options}</select></label>
  <div class="pair manual"><label>Template name<input name="template" placeholder="weekend_offer"></label><label>Language code<input name="lang" value="ar"></label></div>`;
- const eligible=count('SELECT count(*) AS total FROM contacts WHERE phone NOT IN (SELECT phone FROM suppressed)');
+ const listAccess=can('audience-preview');
+ const eligible=listAccess&&count('SELECT count(*) AS total FROM contacts WHERE phone NOT IN (SELECT phone FROM suppressed)');
  const stopped=count('SELECT count(*) AS total FROM suppressed');
  const heading=(title,extra='')=>`<div class="heading"><h1>${title}</h1><div class="actions">${extra}</div></div>`;
  const empty=text=>'<p class="empty">'+text+'</p>';
@@ -525,6 +527,8 @@ function page(query, session) {
  const link=(href,label)=>`<a class="btn" href="${href}">${label}</a>`;
  const created=t=>t?new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC':'Earlier version';
  const search=kind=>'<input type="search" class="search" aria-label="Search '+kind+' by name" placeholder="Search '+kind+' by name…">';
+ const countOnly=fieldInput('audience','Number of recipients','','number','min="1" step="1" required')+
+   '<small>Only eligible recipients are queued.</small>';
  const batchFields='<fieldset><legend>Audience batch</legend>'+fieldInput('batch_name','Batch name (optional)','','text','maxlength="100" placeholder="Weekend offer · 1"')+
    '<label><input type="checkbox" name="exclude_prior" checked> Exclude recipients in other campaigns</label><small>Skips queued, in-progress, uncertain and accepted numbers for this sender across saved campaigns. Opt-outs and previous attempts within this campaign are always excluded.</small></fieldset>';
  let content='';
@@ -539,12 +543,14 @@ function page(query, session) {
      const here='/?tab=campaigns&amp;settings='+c.id;
      const key=hidden('id',c.id)+hidden('from_settings','1');
      const enabled=!c.demo&&can('queue-wave')&&config&&config.sender===c.sender;
-     const groups=enabled?audienceGroups(c.id,selection(query).filter):[];
+     const groups=enabled&&listAccess?audienceGroups(c.id,selection(query).filter):[];
      const waveRows=history.map(w=>{
        const action=enabled&&!running&&w.pending?`<details class="wave-send"><summary>Send batch</summary>${post('batch',key+hidden('wave',w.num)+hidden('wave_token',w.token)+fieldInput('size','Wave '+w.num+' batch size',Math.min(20,w.pending),'number','min="1" max="'+Math.min(1000,w.pending)+'" required')+fieldInput('confirm','Type SEND to confirm','','text','required autocomplete="off"'),'Send wave '+w.num)}</details>`:'';
-       return `<tr><td><b>Wave ${w.num}</b><small>${escape(w.title)}</small><small>${created(w.created)}</small></td><td class="namecell">${escape(w.source||'All sources')}<small>${escape(w.ordering)}</small></td><td class="num">${w.audience}</td><td class="num">${w.pending}</td><td class="num">${w.accepted}</td><td class="num">${w.delivered}</td><td class="num">${w.issues}</td><td>${action||(!w.pending?badge(w.audience?'Closed':'Moved'):'')}</td></tr>`;
+       return `<tr><td><b>Wave ${w.num}</b><small>${escape(w.title)}</small><small>${created(w.created)}</small></td>${listAccess?`<td class="namecell">${escape(w.source||'All sources')}<small>${escape(w.ordering)}</small></td>`:''}<td class="num">${w.audience}</td><td class="num">${w.pending}</td><td class="num">${w.accepted}</td><td class="num">${w.delivered}</td><td class="num">${w.issues}</td><td>${action||(!w.pending?badge(w.audience?'Closed':'Moved'):'')}</td></tr>`;
      }).join('');
-     const composer=enabled&&!running?`<section class="wave-new"><form method="get"><input type="hidden" name="tab" value="campaigns"><input type="hidden" name="settings" value="${c.id}">${listPicker(query.getAll("source"))}<button>Apply lists and preview</button></form><div class="heading"><h2>New wave</h2>${badge('Wave '+(last.num+1))}</div>
+     const composer=enabled&&!running&&!listAccess
+       ? '<section class="wave-new"><h2>New wave</h2>'+post('queue-wave',key+hidden('previous',last.token)+countOnly,'Queue wave '+(last.num+1))+'</section>'
+       : enabled&&!running?`<section class="wave-new"><form method="get"><input type="hidden" name="tab" value="campaigns"><input type="hidden" name="settings" value="${c.id}">${listPicker(query.getAll("source"))}<button>Apply lists and preview</button></form><div class="heading"><h2>New wave</h2>${badge('Wave '+(last.num+1))}</div>
        ${post('queue-wave',key+hidden('previous',last.token)+hidden('expected',groups[0].fresh)+
        query.getAll('source').map(n=>hidden('source',n)).join('') +batchFields+'<b>Applied lists · '+escape(selection(query).source||'All')+'</b><select hidden id="preview-counts">'+sourceOptions(groups.slice(0,1))+'</select>'+
        '<div class="pair"><label>Import order<select name="order"><option value="oldest">Oldest first</option><option value="newest">Newest first</option></select></label>'+
@@ -562,7 +568,7 @@ function page(query, session) {
        (c.demo?'<p class="notice">Demo campaign · Open a live campaign to queue a new audience.</p>':!can('queue-wave')?'<p class="notice">You need sending permission to queue or send waves.</p>':!enabled?'<p class="notice">Reconnect the original sender to manage this campaign.</p>':'')+
        (running?'<div class="notice">A batch or request is in progress. Refresh to see updated counts.</div>'+post('stop',key,'Stop after current message'):'')+
        (composer?'<div class="grid">'+composer+'</div>':'')+
-       `<section><div class="heading"><h2>Wave history</h2>${badge(history.length+(history.length===1?' wave':' waves'))}</div><div class="scroll"><table><thead><tr><th>Wave</th><th>Audience</th><th>Contacts</th><th>Pending</th><th>Accepted</th><th>Delivered</th><th>Issues</th><th>Action</th></tr></thead><tbody>${waveRows}</tbody></table></div><p class="hint">Accepted counts Meta confirmations. Delivered includes read receipts. Each batch sends from its own wave only.</p></section>`;
+       `<section><div class="heading"><h2>Wave history</h2>${badge(history.length+(history.length===1?' wave':' waves'))}</div><div class="scroll"><table><thead><tr><th>Wave</th>${listAccess?'<th>Audience</th>':''}<th>Contacts</th><th>Pending</th><th>Accepted</th><th>Delivered</th><th>Issues</th><th>Action</th></tr></thead><tbody>${waveRows}</tbody></table></div><p class="hint">Accepted counts Meta confirmations. Delivered includes read receipts. Each batch sends from its own wave only.</p></section>`;
    }
    const batches=db.prepare(`SELECT c.label,w.campaign,w.num,w.created,b.title,b.author,count(j.phone) audience,
       count(CASE WHEN j.status='accepted' THEN 1 END) accepted,
@@ -585,7 +591,7 @@ function page(query, session) {
    content=heading('Campaigns',addDemo+link('/?tab=campaigns','Refresh'))+`<section><div class="heading"><h2>Campaign history</h2><div class="actions">${search('campaigns')+badge(campaigns.length+(campaigns.length===1?' campaign':' campaigns'))}</div></div><p role="status" id="no-match" hidden>No matching campaigns.</p>
    ${rows?`<div class="scroll"><table><thead><tr><th>Campaign</th><th>Sent</th><th>Received</th><th>Read</th><th>Answered</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`:empty('No campaigns yet. Create one below or try the demo.')}
    <p class="hint">Open a campaign to view its chats. Received counts deliveries. Answered counts unique recipients who replied. Live totals use WhatsApp receipts.</p></section>
-   <div class="grid">${can('create')?`<section><div class="heading"><h2>New campaign</h2>${badge(eligible+' across all lists')}</div>${post('create',fieldInput('label','Campaign name','','text','required maxlength="100" placeholder="Weekend offer"')+approved+listPicker()+batchFields+fieldInput('audience','Recipients · use 0 for all eligible contacts','0','number','min="0" required')+'<p class="notice" id="batch-preview" aria-live="polite"></p><small>Creating a campaign queues contacts. Review the queue before sending.</small>','Create campaign')}</section>`:''}
+   <div class="grid">${can('create')?`<section><div class="heading"><h2>New campaign</h2>${listAccess?badge(eligible+' across all lists'):''}</div>${post('create',fieldInput('label','Campaign name','','text','required maxlength="100" placeholder="Weekend offer"')+approved+(listAccess?listPicker()+batchFields+fieldInput('audience','Recipients · use 0 for all eligible contacts','0','number','min="0" required')+'<p class="notice" id="batch-preview" aria-live="polite"></p>':countOnly)+'<small>Creating a campaign queues contacts. Review the queue before sending.</small>','Create campaign')}</section>`:''}
 </div><section><div class="heading"><h2>Audience batches</h2>${badge(batches.length+' batches')}</div>
    ${batches.length?`<div class="scroll"><table><thead><tr><th>Batch</th><th>Created</th><th>Recipients</th><th>Accepted</th><th>Delivered</th><th>Campaign</th><th>Created by</th></tr></thead>
    <tbody>${batches.map(b=>`<tr><td><b dir="auto">${escape(b.title||'Batch '+b.num)}</b><small>Wave ${b.num}</small></td><td>${created(b.created)}</td><td>${b.audience}</td><td>${b.accepted}</td><td>${b.delivered}</td><td><a href="/?tab=campaigns&amp;settings=${b.campaign}">${escape(b.label)}</a></td><td>${escape(b.author||'—')}</td></tr>`).join('')}</tbody></table></div>`:empty('Create a campaign to queue your first batch.')}</section>`;
@@ -662,7 +668,7 @@ function page(query, session) {
  return (running?`<p class="notice" role="status">Request in progress… <a href="/?tab=${tab}">Refresh</a></p>`:'')+(running?post('stop','','Stop after current message'):'')+content;
 }
 
-async function action(route, form, actor, token) {
+async function action(route, form, actor, token, listAccess=false) {
   const notify=msg=>services.notify(token,msg,profile.id);
   if(route==='/seen'||route==='/reply'){
     if(route==='/reply'&&running)throw Error('Wait for the current operation to finish.');
@@ -777,7 +783,7 @@ async function action(route, form, actor, token) {
     return;
   }
   if(route==='/queue-wave'){
-    const result=queueWave(form,actor);
+    const result=queueWave(form,actor,listAccess);
     notify('Wave '+result.num+' queued for '+result.queued+' contacts. Confirm a batch in Wave history to send.');
     return result;
   }
@@ -808,6 +814,7 @@ async function action(route, form, actor, token) {
       rememberBatch(form,id,1,actor);
       const queued = db.prepare("INSERT INTO jobs(campaign,phone) SELECT ?,phone FROM contacts c WHERE "+listFilter+" AND phone NOT IN (SELECT phone FROM suppressed) AND (?=0 OR NOT "+priorAudience+") ORDER BY rowid LIMIT ?").run(id,filter,filter,+form.has("exclude_prior"),id,config.sender,limit || -1).changes;
       if(queued>services.limit('campaign'))throw Error('Reduce the audience to the campaign limit.');
+      if(!listAccess&&queued!==limit)throw Error('Cannot queue that many recipients. Try a smaller count or contact an administrator.');
       if (!queued) throw Error('Import eligible contacts first.');
       return queued;
     });
