@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { mkdirSync,readdirSync,readFileSync,writeFileSync,existsSync,renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDashboards,dashboardScript } from './dashboard.mjs';
+import { openDashboards,dashboardScript,hideMobile } from './dashboard.mjs';
 const publicUrl=process.env.BLACKSWAN_PUBLIC_URL?new URL(process.env.BLACKSWAN_PUBLIC_URL):null;
 if(publicUrl&&(publicUrl.protocol!=='https:'||publicUrl.href!==publicUrl.origin+'/')) throw Error('Use an HTTPS origin without a path.');
 const port=Number(process.env.BLACKSWAN_PORT||(process.env.BLACKSWAN_DESKTOP==='1'?0:8788));
@@ -23,8 +23,8 @@ const number=s=>/^\d+$/.test(s??'')&&Number.isSafeInteger(Number(s))?Number(s):-
 const date=t=>t?new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC':'—';
 const clientTabs={campaigns:'Campaigns',templates:'Templates',conversations:'WhatsApp chats'};
 const tabsAccess={...clientTabs,clients:'Clients',settings:'Settings',team:'Team',history:'History',profile:'Profile'};
-const caps={addClients:'Add clients',deleteCampaigns:'Delete campaigns',monitor:'Monitor campaigns and messages',send:'Create campaigns and send messages',templates:'Create and submit templates',contacts:'Manage opt-outs',connection:'Edit sender settings'};
-const actions={reply:'send','delete-campaign':'deleteCampaigns','add-demo':'send',stop:'send',test:'send',create:'send','queue-wave':'send',batch:'send','save-draft':'templates','submit-draft':'templates','refresh-draft':'templates','review-status':'templates',import:'contacts',suppress:'contacts',configure:'connection'};
+const caps={manageInbox:'Assign chats, manage team notes and drafts',addClients:'Add clients',deleteCampaigns:'Delete campaigns',monitor:'Monitor campaigns and messages',send:'Create campaigns and send messages',templates:'Create and submit templates',contacts:'Manage opt-outs',connection:'Edit sender settings'};
+const actions={'manage-chat':'send','schedule-control':'send','contact-tag':'contacts','brand':'connection',reply:'send','delete-campaign':'deleteCampaigns','add-demo':'send',stop:'send',test:'send',create:'send','queue-wave':'send',batch:'send','save-draft':'templates','submit-draft':'templates','refresh-draft':'templates','review-status':'templates',import:'contacts',suppress:'contacts',configure:'connection'};
 mkdirSync('data',{recursive:true,mode:0o700});
 const db=new DatabaseSync('data/profiles.db');
 db.exec(`
@@ -71,14 +71,23 @@ function navigation(user){
  return c;
 }
 function allowed(s,action){
+ if(action==='alert-policy'||action==='notice-state')return canView(s,'conversations');
+ if(action==='import-preview')return allowed(s,'import');
+ if(action==='operation-result')return allowed(s,'create')||allowed(s,'reply');
+ if(action==='schedule-preview')return allowed(s,'batch');
+ if(action==='audience-preview')return admin(s)&&allowed(s,'create');
  const section=['reply','seen'].includes(action)?'conversations':actions[action]==='templates'?'templates':['create','queue-wave','batch','delete-campaign','add-demo','stop'].includes(action)?'campaigns':null;
+ if(action==='manage-chat')return canView(s,'conversations')&&(admin(s)||JSON.parse(s.user.cap).includes('manageInbox'));
+ if(action==='schedule-control')return allowed(s,'batch');
+ if(action==='contact-tag')return allowed(s,'import');
+ if(['summary','brand'].includes(action))return admin(s)&&hasTab(s,'settings');
  if(section&&!canView(s,section))return false;
  if(action==='switch-client')return true;
- if(['import','export'].includes(action))return admin(s)&&hasTab(s,'settings');
+ if(['import','export'].includes(action))return owner(s)&&hasTab(s,'settings');
  if(['configure','social','test','add-client'].includes(action)&&!hasTab(s,'settings'))return false;
  if(action==='add-client')return owner(s)||JSON.parse(s.user.cap).includes('addClients');
  if(action==='social')return admin(s);
- if(action==='seen')return canView(s,'conversations');
+ if(action==='seen'||action==='inbox-sync')return canView(s,'conversations');
  return !!actions[action]&&(admin(s)||JSON.parse(s.user.cap).includes(actions[action]));
 }
 const canView=(s,tab)=>Object.hasOwn(clientTabs,tab)?admin(s)||hasTab(s,tab):hasTab(s,tab);
@@ -102,9 +111,17 @@ CREATE TABLE IF NOT EXISTS recovery(uid INTEGER,digest TEXT,PRIMARY KEY(uid,dige
 CREATE TABLE IF NOT EXISTS controls(name TEXT PRIMARY KEY,value INTEGER);
 CREATE TABLE IF NOT EXISTS charges(uid INTEGER,client TEXT,stamp INTEGER,cents INTEGER);
 CREATE INDEX IF NOT EXISTS charges_stamp ON charges(stamp);
+CREATE TABLE IF NOT EXISTS access_revisions(uid INTEGER PRIMARY KEY,rev INTEGER);
+CREATE TRIGGER IF NOT EXISTS grants_changed AFTER UPDATE OF role,cap,clients,enabled ON users BEGIN
+ INSERT INTO access_revisions VALUES(NEW.id,1) ON CONFLICT(uid) DO UPDATE SET rev=rev+1;
+END;
+CREATE TABLE IF NOT EXISTS notice_reads(uid INTEGER,event INTEGER,PRIMARY KEY(uid,event));
+CREATE TABLE IF NOT EXISTS dismissed(uid INTEGER,event INTEGER,PRIMARY KEY(uid,event));
 CREATE TABLE IF NOT EXISTS permits(ref TEXT PRIMARY KEY,client TEXT,label TEXT,total INTEGER,stamp INTEGER,state TEXT,actor INTEGER);
 `);
 if(!rows('PRAGMA table_info(sessions)').some(r=>r.name==='device'))db.exec('ALTER TABLE sessions ADD COLUMN device INTEGER');
+if(!rows('PRAGMA table_info(sessions)').some(r=>r.name==='context_revision'))db.exec('ALTER TABLE sessions ADD COLUMN context_revision INTEGER DEFAULT 0');
+db.exec('CREATE TRIGGER IF NOT EXISTS context_changed AFTER UPDATE OF client ON sessions WHEN OLD.client IS NOT NEW.client BEGIN UPDATE sessions SET context_revision=context_revision+1 WHERE token=NEW.token; END');
 if(publicUrl)run('DELETE FROM sessions WHERE device IS NULL');
 const setting=(k,d=0)=>one('SELECT value FROM controls WHERE name=?',k)?.value??d;
 function set(k,v){run('INSERT OR REPLACE INTO controls VALUES(?,?)',k,v)}
@@ -205,34 +222,57 @@ const limits={
  rate:[0,100000,'Estimated cost per attempt (US cents)']
 };
 const limit=k=>setting(k,limits[k][0]);
-const maskPhones=s=>!admin(s)&&setting('mask',1);
-function quota(uid,client,token,request,charge=false){
+const maskPhones=s=>!owner(s);
+function budgetWindow(uid,client,now){
+ const day=Math.floor(now/86400000)*86400000,date=new Date(now),month=Date.UTC(date.getUTCFullYear(),date.getUTCMonth());
+ const daily=one('SELECT coalesce(sum(cents),0) n FROM charges WHERE stamp>=?',day).n;
+ const monthly=one('SELECT coalesce(sum(cents),0) n FROM charges WHERE stamp>=? AND client=?',month,client).n;
+ return {
+  attempts:limit('daily')-one('SELECT count(*) n FROM charges WHERE stamp>=? AND uid=?',day,uid).n,
+  cents:Math.min(limit('dayUSD')-daily,(setting('budget:'+client)||limit('monthUSD'))-monthly)
+ };
+}
+function quota(uid,client,token,request,charge=false,action='batch'){
  const user=getUser(uid);
- if(!user?.enabled||user.temporary||!allowed({user},'batch')||!clientsFor(user).some(c=>c.id===client)||!one('SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expiry>?',token,uid,Date.now()))throw Error('Session ended or access changed.');
+ if(!user?.enabled||user.temporary||!allowed({user},'batch')||!allowed({user},action)||!clientsFor(user).some(c=>c.id===client)||!one('SELECT 1 FROM sessions WHERE token=? AND user_id=? AND client=? AND expiry>?',token,uid,client,Date.now()))throw Error('Session ended or access changed.');
  if(setting('halt')||setting('maintenance'))throw Error('Outbound messages are paused by the owner.');
  if(request){
   const {total,ref,label}=request;
   if(total>limit('campaign'))throw Error('This campaign exceeds the recipient limit.');
-  if(total>limit('approval')){
+  if(request.reminder||total>limit('approval')){
    const previous=one('SELECT state FROM permits WHERE ref=?',ref);
    if(!previous){
-    run('INSERT INTO permits VALUES(?,?,?,?,?,?,?)',ref,client,label,total,Date.now(),'pending',uid);
+    run('INSERT INTO permits VALUES(?,?,?,?,?,?,?)',ref,client,(request.reminder?'Reminder · ':'')+label,total,Date.now(),'pending',uid);
     alertOwner(uid,'approval-requested',total+' recipients');
    }
    if(previous?.state!=='approved')throw Error(previous?.state==='denied'?'The owner declined this audience.':'Waiting for owner approval in Security Center. Retry the batch after approval.');
   }
  }
- const now=Date.now(),day=Math.floor(now/86400000)*86400000,date=new Date(now),month=Date.UTC(date.getUTCFullYear(),date.getUTCMonth());
- const rate=limit('rate');
+ const now=Date.now(),rate=limit('rate');
  if(publicUrl&&rate===0)throw Error('Set an estimated cost in Security Center before sending.');
- if(one('SELECT count(*) n FROM charges WHERE stamp>=? AND uid=?',day,uid).n>=limit('daily'))throw Error('Daily account limit reached.');
- const daily=one('SELECT coalesce(sum(cents),0) n FROM charges WHERE stamp>=?',day).n;
- const monthly=one('SELECT coalesce(sum(cents),0) n FROM charges WHERE stamp>=? AND client=?',month,client).n;
- if(daily+rate>limit('dayUSD')||monthly+rate>(setting('budget:'+client)||limit('monthUSD')))throw Error('Estimated spend limit reached.');
- if(charge)run('INSERT INTO charges VALUES(?,?,?,?)',uid,client,now,rate);
+ const available=budgetWindow(uid,client,now);
+ if(available.attempts<1)throw Error('Daily account limit reached.');
+ if(available.cents<rate)throw Error('Estimated spend limit reached.');
+ if(charge)return {chargeRow:run('INSERT INTO charges VALUES(?,?,?,?)',uid,client,now,rate).lastInsertRowid};
 }
 const stamp=t=>t?new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC':'—';
-function center(s){
+function securityNotifications(uid,button,expanded){
+ const items=rows("SELECT a.rowid AS rid, a.action, a.time, EXISTS(SELECT 1 FROM notice_reads r WHERE r.uid=? AND r.event=a.rowid) AS seen FROM audit a WHERE action IN ('sign-in','login-failed','backup-failed','session-revoked','verification-failed','desktop-rejected','worker-failed','schedule-paused','schedule-review','alert-failed') AND rowid NOT IN (SELECT event FROM dismissed WHERE uid=?) ORDER BY rowid DESC LIMIT 30",uid,uid);
+ const unread=items.filter(item=>!item.seen).length;
+ const labels={'sign-in':'Sign-in','login-failed':'Sign-in failed','backup-failed':'Backup failed',
+   'session-revoked':'Session revoked','verification-failed':'Verification failed','desktop-rejected':'Desktop rejected',
+   'worker-failed':'Worker failed','schedule-paused':'Schedule paused','schedule-review':'Schedule needs review','alert-failed':'Alert failed'};
+ return `<details id="security-notifications"${expanded?' open':''}>
+   <summary><span class="bell">${icon('bell')}</span><span>Security notifications</span>
+   <span class="alert-count${unread?' has-unread':''}">${unread?unread+' unread':(items.length?'All read':'None')}</span></summary>
+   ${items.length?`<ul aria-label="Recent security notifications" tabindex="0">${items.map(x=>`
+     <li><div><strong>${esc(labels[x.action]||x.action)}</strong>
+       <small>${stamp(x.time)} &middot; ${x.seen?'Read':'Unread'}</small></div>
+       <div class="alert-actions">${x.seen?'':button('readNotice',x.rid,'Mark read')}${button('dismiss',x.rid,'Dismiss')}</div>
+     </li>`).join('')}</ul>`:'<p>No recent notifications</p>'}
+ </details>`;
+}
+function center(s,expandNotifications=false){
  const button=(op,id,label,extra='')=>form(s,'/security','<input type="hidden" name="op" value="'+op+'"><input type="hidden" name="id" value="'+id+'">'+extra,label);
  const users=rows('SELECT * FROM users ORDER BY username'),devices=rows("SELECT * FROM devices WHERE state!='revoked' ORDER BY state DESC,stamp DESC");
  const active=rows('SELECT * FROM sessions WHERE expiry>? ORDER BY seen DESC',Date.now());
@@ -242,11 +282,14 @@ function center(s){
   return '<small>'+sessions.length+' sessions · '+(last?'Last seen '+stamp(last):'Last sign-in or request '+stamp(d.stamp))+'</small>';
  };
  const latest=one("SELECT * FROM audit WHERE action IN ('backup-created','backup-failed') ORDER BY rowid DESC LIMIT 1");
+ const logs=rows('SELECT a.*,u.username FROM audit a LEFT JOIN users u ON a.user_id=u.id ORDER BY a.rowid DESC LIMIT 60');
+ const lastGood=one("SELECT * FROM audit WHERE action='backup-created' ORDER BY rowid DESC LIMIT 1");
+ const age=lastGood?Math.floor((Date.now()-lastGood.time)/60000):null;
+ const backupState=latest?.action==='backup-failed'?'Failed':age==null||age<0?'Unknown':age>60?'Stale':'Recent';
  const day=Math.floor(Date.now()/86400000)*86400000;
  const health=one("SELECT count(*) n FROM audit WHERE time>=? AND action IN ('login-failed','verification-failed')",day);
  const spend=one('SELECT coalesce(sum(cents),0) n FROM charges WHERE stamp>=?',day).n;
  const ownerEnrolled=!!one('SELECT 1 FROM factors WHERE uid=?',s.user.id);
- const logs=rows('SELECT a.*,u.username FROM audit a LEFT JOIN users u ON a.user_id=u.id ORDER BY a.rowid DESC LIMIT 60');
  const clients=rows('SELECT * FROM profiles');
  const month=Date.UTC(new Date(day).getUTCFullYear(),new Date(day).getUTCMonth());
  let storage='Unavailable',external='Not configured or no result';
@@ -264,23 +307,48 @@ function center(s){
  <div class="grid"><div><section><h2>Access and activity</h2>
  <p>${new Set(active.map(a=>a.user_id)).size} signed in · ${active.length} session${active.length===1?'':'s'} · ${health.n} failed sign-ins today</p>
  <p>${publicUrl?(ownerEnrolled?'Owner MFA active':'Owner MFA pending')+' · Staff require device approval · '+devices.filter(d=>d.state==='approved').length+' approved browsers · '+devices.filter(d=>d.state==='pending').length+' pending':'Device approval and two-step sign-in apply on the team server.'}</p>
- <p>Disk · ${storage}</p>${publicUrl?'<p>Last external backup · '+external+'</p>':''}<p>Last local snapshot · ${latest?esc(latest.action)+' '+stamp(latest.time):'No result yet'}</p>
+ <h3>Server health</h3><p>Scheduler · ${polling?"Processing":lastWorker?stamp(lastWorker):"Awaiting first check"} · Last verified webhook · ${stamp(setting("lastWebhook"))}</p><p>Disk · ${storage}</p>${publicUrl?'<p>Last external backup · '+external+'</p>':''}<p>Last local snapshot · ${latest?esc(latest.action)+' '+stamp(latest.time):'No result yet'}</p>
  <p>External alerts · ${publicUrl&&process.env.BLACKSWAN_ALERT_URL?'Endpoint configured':'Audit log only'}</p>
+ </section><section id="backup-health"><div class="heading"><h2>Snapshot health</h2><span class="pill">${backupState}</span></div>
+ <p>Last success · ${lastGood?stamp(lastGood.time):'Unknown in recent activity'} · ${age!=null&&age>=0?age+' min ago':'Age unknown'}</p>
+ <small>Every 30 minutes · Stale after 60 minutes · Next regular run · ${stamp(nextSnapshot)}</small>
+ <p>SQLite verification · ${verifiedSnapshot(lastGood?.detail)} · Daily restic success · ${healthMark('last')} · Last restore check · ${healthMark('checked')} · Last job error · ${healthMark('failed')} · Expected timer 03:15 UTC if enabled</p>
+ <small>Recent failures · ${logs.filter(l=>l.action==='backup-failed').length} in the last ${logs.length} audit entries. A snapshot is not proof of recovery.</small>
  ${form(s,'/backup','','Back up now')}</section>
+ <section><h2>Dispatch review</h2><small>Reconcile with the provider and campaign records first. Acknowledging never retries a send, changes a charge or resumes a schedule.</small>
+ ${rows("SELECT * FROM dispatch_log WHERE state IN ('preparing','review') ORDER BY stamp").map(r=>'<article>'+esc(r.client)+' · '+esc(r.kind)+' · '+stamp(r.stamp)+' · '+esc(r.ref)+' · '+(r.state==='preparing'?'Interrupted before dispatch. No committed charge.':'Provider outcome requires review. Estimated attempt retained.')+button('reviewDispatch',0,'Acknowledge review','<input type="hidden" name="ref" value="'+esc(r.ref)+'"><input name="confirm" placeholder="Type REVIEWED" required>')+'</article>').join('')||'<p>No interrupted dispatches.</p>'}</section>
+ <section><h2>Active sessions</h2>${rows('SELECT * FROM sessions WHERE expiry>? ORDER BY seen DESC',Date.now()).map(x=>'<article>'+account(x.user_id)+' · Last seen '+stamp(x.seen)+(x.token===s.token?' · Current':button('closeSession',0,'Sign out this session','<input type="hidden" name="ref" value="'+sessionRef(x.token)+'">'))+'</article>').join('')}</section>
+ ${securityNotifications(s.user.id,button,expandNotifications)}
  <section><h2>Emergency controls</h2><p>${setting('halt')||setting('maintenance')?'Sending paused':publicUrl&&!limit('rate')?'Live sends blocked until you set a rate':'Sending enabled'} · ${setting('maintenance')?'Owner access only':'Normal access'}</p>
  <p>Pausing stops new attempts. An in-flight request may finish. Maintenance signs out staff and stops sending. Incoming webhooks remain active.</p>
  ${mode('halt','Pause all sends','Enable sends')}${mode('maintenance','Start maintenance','End maintenance')}${button('all',0,'Sign out everyone, including me')}</section>
  <section><h2>Campaign approvals</h2><p>Approval covers the current campaign and its waves. The sender must retry the batch.</p>
  ${permits.map(p=>'<article><b>'+esc(clients.find(c=>c.id===p.client)?.name)+' · '+esc(p.label)+'</b><p>'+p.total+' recipients · '+account(p.actor)+' · '+stamp(p.stamp)+'</p>'+button('approveWave',p.ref,'Approve')+button('denyWave',p.ref,'Decline')+'</article>').join('')||'<small>No pending requests</small>'}</section>
  </div><div><section><h2>Sending and privacy</h2><p>Today · $ ${(spend/100).toFixed(2)} estimated. Each live attempt, including replies and tests, reserves your rate even if delivery fails. This is not a Meta invoice.</p>
- ${form(s,'/security','<input type="hidden" name="op" value="limits">'+Object.entries(limits).map(([k,[,max,label]])=>input(k,label,'number',limit(k),'required min="'+(k==='rate'&&!publicUrl?0:1)+'" max="'+max+'"')).join('')+'<label><input type="checkbox" name="mask" '+(setting('mask',1)?'checked':'')+'> Mask chat phone labels for employees</label>','Save controls')}</section></div></div>
+ ${form(s,'/security','<input type="hidden" name="op" value="limits">'+Object.entries(limits).map(([k,[,max,label]])=>input(k,label,'number',limit(k),'required min="'+(k==='rate'&&!publicUrl?0:1)+'" max="'+max+'"')).join('')+'<p>Only the owner can view or export recipient phone numbers.</p>','Save controls')}</section></div></div>
  <section><details><summary>Monthly client budgets</summary>${monthly}</details></section><section><h2>Accounts and sessions</h2>${users.map(u=>'<article><b>'+esc(u.username)+' · '+esc(u.role)+'</b> · '+(u.enabled?'Enabled':'Suspended')+' · '+active.filter(a=>a.user_id===u.id).length+' sessions '+(publicUrl?(u.role!=='owner'?' · Password and device approval':ownerEnrolled?' · MFA on':' · Enrollment pending'):'')+'<div class="actions">'+button('out',u.id,'Sign out account')+(u.role!=='owner'?button(u.enabled?'suspend':'enable',u.id,u.enabled?'Suspend':'Enable')+(publicUrl?button('reset',u.id,'Clear legacy MFA and revoke devices',codeField):''):'')+'</div></article>').join('')}</section>
- ${publicUrl?'<section><h2>Devices</h2><p>Confirm the reference with the employee before approval. Labels are self-reported. Revoke before approving a replacement if at the limit.</p>'+devices.map(d=>'<article><b>'+account(d.uid)+' · '+esc(d.label)+'</b> · '+d.state+' · '+esc(d.ref)+browserDetails(d)+'<div class="actions">'+(d.state==='pending'&&getUser(d.uid).role!=='owner'?button('approve',d.id,'Approve'):'')+button('revoke',d.id,d.state==='approved'?'Revoke':'Reject')+'</div></article>').join('')+'</section>':''}
+ ${publicUrl?'<section id="device-list"><h2>Devices</h2><label>Search devices<input type="search" data-filter="#device-list article" placeholder="User, PC or reference"></label><label>Approval status<select id="device-state"><option value="">All states</option><option value="pending">Pending</option><option value="approved">Approved</option></select></label><p>Confirm the reference with the employee before approval. Labels are self-reported. Revoke before approving a replacement if at the limit.</p>'+devices.map(d=>'<article data-state="'+esc(d.state)+'"><b>'+account(d.uid)+' · '+esc(d.label)+'</b> · '+'<span class="pill">'+esc(d.state)+'</span> · Reference '+esc(d.ref)+browserDetails(d)+'<div class="actions">'+(d.state==='pending'&&getUser(d.uid).role!=='owner'?button('approve',d.id,'Approve'):'')+button('revoke',d.id,d.state==='approved'?'Revoke':'Reject')+'</div></article>').join('')+'</section>':''}
  <section><h2>Recent activity</h2>${logs.map(l=>'<p><small>'+stamp(l.time)+'</small> '+esc(l.username||'System')+' · '+esc(l.action)+' · '+esc(l.detail)+'</p>').join('')}</section></div>`;
 }
 function securityAction(s,data){
  const op=val(data,'op'),id=number(val(data,'id')),uid=s.user.id;
  let detail=String(id);
+ if(op==='reviewDispatch'){
+  const ref=val(data,'ref');
+  if(val(data,'confirm')!=='REVIEWED'||!run("UPDATE dispatch_log SET state='reviewed' WHERE ref=? AND state IN ('preparing','review')",ref).changes)throw Error('Confirm the pending review.');
+  audit(uid,'dispatch-reviewed','',ref);return;
+ }
+ if(op==='closeSession'){
+  const match=rows('SELECT token,user_id FROM sessions WHERE expiry>?',Date.now()).find(x=>sessionRef(x.token)===val(data,'ref'));
+  if(!match||match.token===s.token)throw Error('Refresh active sessions.');
+  run('DELETE FROM sessions WHERE token=?',match.token);
+  audit(uid,'session-revoked','',String(match.user_id));return;
+ }
+ if(op==='dismiss'||op==='readNotice'){
+  if(!one('SELECT 1 FROM audit WHERE rowid=?',id))throw Error('Refresh activity.');
+  run(op==='dismiss'?'INSERT OR IGNORE INTO dismissed VALUES(?,?)':'INSERT OR IGNORE INTO notice_reads VALUES(?,?)',uid,id);
+  audit(uid,'notification-'+op,'',id);return;
+ }
  if(op==='budget'){
   const client=val(data,'client'),amount=number(data.get('amount'));
   if(!one('SELECT 1 FROM profiles WHERE id=?',client)||amount<0||amount>100000000)throw Error('Check client and amount.');
@@ -291,7 +359,7 @@ function securityAction(s,data){
    if(n<(k==='rate'&&!publicUrl?0:1)||n>max)throw Error('Check all limits.');
   }
   for(const k of Object.keys(limits))set(k,number(data.get(k)));
-  set('mask',Number(data.has('mask')));detail='Policy saved';
+  detail='Policy saved';
  }else if(op==='all'){db.exec('DELETE FROM sessions');pending.clear()}
  else if(op==='halt'||op==='maintenance'){
   if(![0,1].includes(id))throw Error('Invalid switch.');
@@ -323,11 +391,22 @@ function securityAction(s,data){
  alertOwner(uid,'security-'+op,detail);notice(s,'Control applied. Review recent activity below.');
 }
 
-const dashboard=openDashboards(db,{quota,limit,maskPhones,
+const dashboard=openDashboards(db,{listToken:(client,name)=>createHmac('sha256',key).update(JSON.stringify(['list-v1',client,name])).digest('hex'),quota,limit,maskPhones,epoch,
+ launchState(){return {hosted:!!publicUrl,hooks:hooksEnabled,paused:!!(setting('halt')||setting('maintenance')),heartbeat:lastWorker}},
+ resolveSession(uid,client,ref){
+  return rows('SELECT * FROM sessions WHERE user_id=? AND client=? AND expiry>?',uid,client,Date.now()).find(x=>hash(JSON.stringify(x.token))===ref&&(!publicUrl||one("SELECT 1 FROM devices WHERE id=? AND uid=? AND state='approved'",x.device,uid)))?.token;
+ },
+ actorName(actor){return db.prepare('SELECT name FROM users WHERE id=?').get(actor)?.name},
+ staff(client){return rows('SELECT * FROM users WHERE enabled=1').filter(u=>allowed({user:u},'manage-chat')&&allowed({user:u},'reply')&&clientsFor(u).some(c=>c.id===client)).map(u=>({id:u.id,name:u.username}))},
+ seal(value,aad){
+ const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',key,iv);c.setAAD(Buffer.from(aad));
+ const bytes=Buffer.concat([c.update(value,'utf8'),c.final()]);return Buffer.concat([iv,c.getAuthTag(),bytes]).toString('base64')},
+ unseal(value,aad){
+ const bytes=Buffer.from(value,'base64'),d=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));d.setAAD(Buffer.from(aad));d.setAuthTag(bytes.subarray(12,28));return Buffer.concat([d.update(bytes.subarray(28)),d.final()]).toString()},
  allowed,canView,updatePanel,addClient,clientFields,clientDetails,webhookInfo,serverSettings,audit,notify:(token,msg,client)=>db.prepare('UPDATE sessions SET notice=? WHERE token=? AND client=?').run(msg,token,client),
- canStillSend(id,client){
+ canStillSend(id,client,action='batch'){
   const user=getUser(id);
-  return user?.enabled===1&&!user.temporary&&allowed({user},'batch')&&clientsFor(user).some(c=>c.id===client);
+  return user?.enabled===1&&!user.temporary&&allowed({user},'batch')&&allowed({user},action)&&clientsFor(user).some(c=>c.id===client);
  },
  saveSender(client,token){
   const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(Buffer.from(client));
@@ -374,6 +453,9 @@ function signIn(res,user,remember,client=null,device=null){
  db.prepare('INSERT INTO sessions(token,user_id,csrf,expiry,remember,client,device) VALUES(?,?,?,?,?,?,?)').run(hash(token),user.id,random(),Date.now()+(remember?2592000000:43200000),Number(remember),client,device);
  revealOnce(hash(token));
  res.setHeader('Set-Cookie',cookie(token,remember));
+}
+function epoch(s){
+ return hash(JSON.stringify([s.csrf,s.context_revision,one('SELECT rev FROM access_revisions WHERE uid=?',s.user.id)?.rev,s.user.cap,s.user.role,s.user.clients,s.client,s.user.temporary,s.user.enabled,setting('mask',1)]));
 }
 function session(req){
  const token=/(?:^|;\s*)bs_session=([a-zA-Z0-9_-]{43})(?:;|$)/.exec(req.headers.cookie||'')?.[1];
@@ -433,6 +515,16 @@ td.num{font:600 17px Consolas,monospace}td:first-child{min-width:165px}td:last-c
 .filters{align-items:end;margin-bottom:20px}.filters label{margin:0;flex:1;min-width:145px}.filters .btn,.filters button{min-height:43px}
 .login{width:min(440px,93%);margin:auto;padding:clamp(28px,11vh,130px) 0 35px}.login-panel{padding:32px;box-shadow:0 22px 80px #0004}.login .brand{margin-bottom:32px}.login h1{margin-bottom:4px}.login p{margin-bottom:22px}.login button{width:100%;min-height:44px}.login details{margin-top:20px;text-align:center}.login details section{padding:12px;text-align:left;margin:0}.login summary{color:#cbbfaf;background:none;border:0;font-size:13px}
 .composer{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}.button-row{padding:14px;background:#f2f4f7;border-radius:10px;margin-top:12px}.button-row .pair{gap:12px}#add-button{margin-top:14px}
+.button-row[data-kind]{border-inline-start:4px solid #186294}.button-row[data-kind=PHONE_NUMBER]{border-color:#21824d}.button-row[data-kind=URL]{border-color:#4759c7}
+#button-tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+#button-tools button{color:white;background:#185780;margin:0}
+#button-tools [data-kind=URL]{background:#394eb3}
+#button-tools [data-kind=PHONE_NUMBER]{background:#176b46}
+#button-tools button:disabled{opacity:.5}
+#preview-buttons button{display:block;width:100%;margin-top:5px;background:white;color:#17649b;overflow-wrap:anywhere}
+#tap-preview{white-space:pre-wrap;overflow-wrap:anywhere}
+#tap-preview:not(:empty){background:#e1f4eb;color:#183a2f;border-radius:12px;padding:12px;margin-top:12px}
+#tap-preview img{display:block;max-width:100%}
 .preview{position:sticky;top:20px;background:#f2f4f7}.bubble{padding:12px 14px;background:#e7ebf1;border-radius:13px 13px 13px 3px;max-width:82%;margin:9px 0;width:fit-content;overflow-wrap:anywhere}.bubble>div[dir]{white-space:pre-wrap}.out{margin-left:auto;background:#f2f4f7;border-radius:13px 13px 3px 13px}.preview .bubble{width:100%;max-width:100%}.bubble small{font-size:12px;color:#c2cbc7;margin-top:4px}#preview-image{max-width:100%;border-radius:8px}#preview-buttons>div{text-align:center;color:#8defcc;border-top:1px solid #ffffff30;margin-top:12px;padding-top:10px}
 .inbox{grid-template-columns:minmax(210px,28%) minmax(0,1fr);padding:0;gap:0;overflow:hidden}.threads{overflow:auto;max-height:67vh}.thread{display:block;padding:16px;color:var(--ink);border-bottom:1px solid var(--line)}.thread .pill{float:right}.thread[aria-current]{background:#e7ebf1;box-shadow:inset 3px 0 var(--gold)}.pane{padding:20px;border-left:1px solid var(--line);min-width:0}.bubble img,.bubble audio,.bubble video{display:block;max-width:min(100%,360px);max-height:330px}.threads #find-chat{width:calc(100% - 24px);margin:12px}.log{overflow:auto;height:clamp(215px,calc(100vh - 490px),570px);min-height:200px;background:#f2f4f7;padding:12px;border-radius:10px}.reply{flex-wrap:nowrap;margin-top:14px}.reply button{white-space:nowrap}.reply input[name]{margin:0}.empty{text-align:center;padding:32px}
 /* Use the same white background and center point as the Windows startup window. */
@@ -471,6 +563,7 @@ html.entry{background:#fff}.entry body{background:#fff}.entry .surface{backgroun
 @media(max-width:490px){.pair{grid-template-columns:minmax(0,1fr);gap:0}.brand{font-size:19px}.metrics small{font-size:9px}.login-panel{padding:22px}.btn,button{padding:9px}.card .heading{gap:6px}.state,.pill{font-size:10px}.reply{flex-wrap:wrap}}
 `;
 const icons={
+ bell:'M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8M10 20a2.5 2.5 0 0 0 4 0',
  campaigns:'M3 10v4l12 5V5L3 10ZM6 15l1 6h4l-2-5M19 9a4 4 0 0 1 0 6',
  templates:'M5 3h10l4 4v14H5z M14 3v5h5M9 12h6M9 16h4',
  conversations:'M20 11a8 8 0 0 1-12 7l-5 2 1.5-5A8 8 0 1 1 20 11ZM9 11h.1m3 0h.1m3 0h.1',
@@ -487,7 +580,9 @@ const icon=key=>`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" str
 const logoMark='<img src="/brand.png" class="logo" alt="">';
 const brand=`<div class="brand">${logoMark}<div>BlackSwan<small>WhatsApp Marketing</small></div></div>`;
 const external=(key,label,url)=>url?`<a class="btn ${key}" target="_blank" rel="noopener noreferrer" href="${esc(url)}">${icon(key)}${label}</a>`:'';
+function sessionRef(token){return hash('session-ref:'+token)}
 function layout(title,content,s=null,msg='',current=title.toLowerCase()){
+ if(s&&!owner(s))msg=hideMobile(msg);
  let header='';
  if(s){
    const assigned=clientsFor(s.user);
@@ -505,7 +600,7 @@ function layout(title,content,s=null,msg='',current=title.toLowerCase()){
    const local=sub?{...(owner(s)?{security:'Security Center'}:{}),...(publicUrl&&permitted(s)?{updates:'Update Center'}:{})}:selected&&Object.hasOwn(dashboard.tabs,current)?clientTabs:{};
    const secondary=Object.entries(local).filter(([k])=>sub||canView(s,k)).map(([k,v])=>'<a href="'+(sub?'/':'/?tab=')+k+'" '+(k===current?'aria-current="page"':'')+'>'+v+'</a>').join('');
    header=`<header><div class="wrap top">${selected?`<div class="brand">${logoMark}<b>${esc(selected.name)}</b></div>`:brand}
-   <div class="actions">${selected?external('instagram','Instagram',selected.instagram)+external('facebook','Facebook',selected.facebook):''}${identity}${form(s,'/logout','','Sign out')}</div></div>
+   <div class="actions">${selected?external('instagram','Instagram',selected.instagram)+external('facebook','Facebook',selected.facebook):''}<button type="button" id="theme" aria-pressed="false">Dark mode</button>${identity}${form(s,'/logout','','Sign out')}</div></div>
    ${nav?'<nav class="wrap" aria-label="Main navigation">'+nav+'</nav>':''}${secondary?'<nav class="wrap secondary"><b>'+ (sub?'Management Suite':esc(selected.name))+'</b>'+secondary+'</nav>':''}</header>`;
  }
  const reveal=s&&entrances.delete(s.token)&&!s.user.temporary;
@@ -523,8 +618,71 @@ body label,body legend,body .thread,body .bubble,body .username,body .identity,b
 main.login input:-webkit-autofill{-webkit-text-fill-color:#000!important;caret-color:#000}
 main.login input:not([type=checkbox]){color:#000;caret-color:#000}
 body .remove{color:#992039;background:#fff0ef}
+[hidden]{display:none!important}
+:focus-visible{outline:3px solid #2473ce;outline-offset:3px}
+header .logo{background:white}
+body :is(h1,h2,h3,small,summary,article,label,output,.brand,.actions,.notice,#trend,button,.thread){overflow-wrap:anywhere}
+body :is(.brand,.identity,.top,.actions,.heading,.pane,.thread,.card,.grid>*),select,input{min-width:0;max-width:100%}
+#campaign-plan,#import-review,.access-summary{white-space:pre-line}
+#trend{margin:16px 0}#trend>div{padding:10px 0;border-top:1px solid var(--line)}
+#trend meter{width:100%;height:14px;display:block}
+#connection{margin-top:8px}#connection button{margin-left:8px}
+#reports select{min-height:92px}#reports{margin-bottom:16px}#reports p,body .access-summary{max-width:none}
+body a.thread[aria-current]{background:#fff2d1;color:#523000}
+body .bubble.out{background:#def4ec;color:#12362b}
+body .bubble:not(.out){background:#edf2f8;color:#253651}
+body .bubble{unicode-bidi:plaintext;line-height:1.55}
+body .preview{max-width:430px;width:100%;justify-self:center}
+body .preview .bubble{width:100%;max-width:100%}
+body button:disabled{opacity:.6;cursor:not-allowed}
+body [aria-busy=true] button{cursor:progress}
+.night{color-scheme:dark}
+.night body{--panel:#182438;--bg:#101927;--muted:#b1bfd1;--line:#354662;--gold:#ffcb74;--ink:#eff4fa;--red:#ff97ac;--green:#71ddb9;background:var(--bg);color:var(--ink)}
+.night body :is(header,section,article,.card,fieldset,details,.scroll,input,textarea,select,.thread,.pane,.button-row,dialog,.uc .drop,.uc .score>div,.log,.metrics){background:#182438;color:#eef4fc;border-color:#40526b}
+.night body :is(label,legend,td,.identity,.username,small,.hint,.subtitle,.bubble small,.metrics strong,input::placeholder){color:#c8d5e7}
+.night body :is(.notice,th,.pill,.state,.bubble,.btn,nav a,summary,tr:hover,.thread:hover,.segments a,.empty){background:#253853;color:#f0f6ff;border-color:#415572}
+.night body :is(h1,h2,h3,.score strong,.notice strong,.metrics b,.rowlink){color:#ffcf81}
+.night body :is(a[aria-current],.bubble.out){background:#244b48;color:#e1fff4}
+.night body #preview-buttons>div,.night body .thread em{background:#263d58;color:#d8ecff}
+.night body .bubble:not(.out){background:#263d58;color:#ecf4ff}
+.night body .uc .Updated{color:#77eac6}.night body .uc .Failed{color:#ffb0bf}
+@media(max-width:680px){
+ .wrap{max-width:94vw}.heading,.top,nav,.actions{flex-wrap:wrap}.top .identity{text-align:left}
+ .metrics{grid-template-columns:1fr 1fr;row-gap:10px}.metrics small{font-size:11px}
+ .wrap section:not(.inbox),.card{padding:15px}.segments{display:flex;flex-wrap:wrap}
+ .wrap .actions{max-width:100%}.wrap button,.wrap .btn{white-space:normal}
+ .wrap fieldset{padding:10px}.uc .score{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+@media print{
+ body:has(#reports) :is(header,button,.btn,.grid,.actions,summary,form,#connection,.search,#reports label,td:last-child,th:last-child){display:none!important}
+ body:has(#reports) .scroll{overflow:visible}body:has(#reports) table{min-width:0;width:100%}
+ body:has(#reports) :is(td,th){padding:5px;min-width:0;font-size:10pt}
+ body:has(#reports),body:has(#reports) *{background:white!important;color:black!important;box-shadow:none!important}
+}
+
+#security-notifications{margin:0 0 18px;padding:0;min-width:0;scroll-margin-top:6rem;border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--ink);box-shadow:0 3px 12px #10182808;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+#security-notifications summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:12px;list-style:none;cursor:pointer;width:100%;padding:16px 18px;margin:0;border:0;border-radius:0;background:transparent;color:inherit;text-align:left;font-size:16px;line-height:1.3;font-weight:600;letter-spacing:-.02em}
+#security-notifications summary::-webkit-details-marker{display:none}
+#security-notifications summary::after{content:"";width:7px;height:7px;margin:0 4px 4px;border:solid var(--muted);border-width:0 1.8px 1.8px 0;transform:rotate(45deg)}
+#security-notifications[open] summary::after{transform:rotate(225deg);margin-top:6px}
+#security-notifications .bell{display:grid;place-items:center;width:34px;height:34px;border-radius:11px;background:#f5ac2924;color:var(--gold)}
+#security-notifications .alert-count{white-space:nowrap;font-size:12px;color:var(--muted);letter-spacing:0}
+#security-notifications .has-unread{color:var(--gold);background:#f5ac2924;padding:5px 10px;border-radius:20px}
+#security-notifications ul{list-style:none;max-height:min(320px,45vh);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:0 18px}
+#security-notifications li{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;padding:14px 0;border-top:1px solid var(--line);font-size:14px}
+#security-notifications strong{font-weight:600}
+#security-notifications small,#security-notifications p{font-size:12px;color:var(--muted);margin:4px 0 0;font-variant-numeric:tabular-nums}
+#security-notifications p{padding:0 18px 18px}
+#security-notifications .alert-actions{display:flex;gap:6px;flex-wrap:wrap}
+#security-notifications form{display:block;margin:0;padding:0}
+#security-notifications button{min-height:32px;margin:0;padding:6px 11px;border:0;border-radius:20px;font-size:13px;font-weight:500;line-height:1.3;color:var(--gold);background:#f5ac291c;box-shadow:none}
+#security-notifications form:last-child button{color:var(--muted);background:#8996a91c}
+#security-notifications button:hover,#security-notifications summary:hover{background:#8996a92b}
+#security-notifications :focus-visible{outline:2px solid var(--gold);outline-offset:-3px}
+@media(max-width:480px){#security-notifications summary{padding:14px 12px;gap:8px;font-size:15px;grid-template-columns:1fr auto auto}#security-notifications .bell{display:none}}
 </style>
- ${s?'<meta name="bs-csrf" content="'+s.csrf+'">':''}</head><body>${reveal?'<div class="surface">':''}${header}<main class="${s?'wrap':'login'}">${msg?'<p role="status" class="notice">'+esc(msg)+'</p>':''}${content}</main>${reveal?'</div>':''}${s?'<script src="/ui.js"></script>':''}</body></html>`;
+ ${s?'<meta name="access-epoch" content="'+epoch(s)+'"><meta name="bs-csrf" content="'+s.csrf+'">':''}</head><body>${reveal?'<div class="surface">':''}${header}${s?'<div id="connection" hidden class="notice wrap" role="status"><span></span><button>Refresh</button><button>Dismiss</button></div>':''}<main class="${s?'wrap':'login'}">${msg?'<p role="status" class="notice">'+esc(msg)+'</p>':''}${content}</main>${reveal?'</div>':''}${s?'<script src="/ui.js"></script>':''}</body></html>`;
 }
 const desktop=process.env.BLACKSWAN_DESKTOP==='1'&&!publicUrl;
 const addressFile='team-server-address.txt';
@@ -569,18 +727,20 @@ function addClient(s){
 function cards(s,clients){
  const items=clients.map((c,i)=>{
    const a=canView(s,'campaigns')?dashboard.workspace(c.id).stats():{};
+   if(!canView(s,'conversations')){delete a.unread;delete a.unanswered}
    const initials=c.name.trim().split(/\s+/).slice(0,2).map(v=>Array.from(v)[0]).join('').toUpperCase();
    const metric=(label,n)=>`<div><small>${label}</small><b>${(n??0).toLocaleString('en-US')}</b></div>`;
    return `<form class="card hue${i%5}" method="post" action="/switch-client">
    <input type="hidden" name="client" value="${c.id}"><input type="hidden" name="csrf" value="${s.csrf}">
-   <div class="heading"><span class="avatar">${esc(initials)}</span><div class="actions">${a.demo?'<span class="pill">Includes demo</span>':''}${a.connected==null?'':'<span class="state '+(a.connected?'online':'')+'">'+(a.connected?'Configured':'Setup needed')+'</span>'}</div></div>
-   <h2>${esc(c.name)}</h2><div class="metrics" ${a.active==null?'hidden':''}>${metric('Active',a.active)+metric('Unread',a.unread)+metric('Unanswered',a.unanswered)+metric('Total sent',a.total)}</div>
+   <div class="heading"><span class="avatar">${esc(initials)}${a.accent&&/^#[a-f0-9]{6}$/i.test(a.accent)?'<svg width="10" height="10"><circle cx="5" cy="5" r="5" fill="'+a.accent+'"/></svg>':''}</span><div class="actions">${a.demo?'<span class="pill">Includes demo</span>':''}${a.connected==null?'':'<span class="state '+(a.connected?'online':'')+'">'+(a.connected?'Configured':'Setup needed')+'</span>'}</div></div>
+   <h2>${esc(c.name)}</h2><div class="metrics" ${a.active==null?'hidden':''}>${metric('Active',a.active)+(a.unread==null?'':metric('Unread',a.unread)+metric('Unanswered',a.unanswered))+metric('Total sent',a.total)}</div>
    <button aria-label="Open ${esc(c.name)}">Open dashboard ${icon('arrow')}</button></form>`;
  }).join('');
  const add=allowed(s,'add-client')?`<a class="card add" href="/settings#add-client"><span>${icon('plus')}</span><b>Add client</b></a>`:'';
  return `<div class="heading"><h1>Clients <span class="pill">${clients.length}</span></h1><a class="btn" href="${hasTab(s,'clients')?'/clients':'/choose'}">Refresh</a></div>
  <p class="subtitle">Choose a client to open their dashboard. Counts show active campaigns and live messages only.</p>
- <div class="cards">${items+add||'<section>No clients assigned. Contact your administrator.</section>'}</div>`;
+ ${clients.length?'<label>Find a client<input data-filter="form.card" type="search" placeholder="Search client names"></label><output aria-live="polite"></output>':''}
+ <div class="cards">${items||'<section>No clients assigned. Contact your administrator.</section>'}${add}</div>`;
 }
 function webhookInfo(){
  return hooksEnabled?'Webhook enabled at <code>'+esc(publicUrl.origin)+'/webhook</code>. Subscribe to WhatsApp messages in Meta.':'For live receipts and inbound messages, run the HTTPS team server with the webhook settings in the guide. Local demo chats work offline.';
@@ -593,10 +753,88 @@ function presence(s,active){
  db.prepare('INSERT INTO activity VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET seen=excluded.seen,active=coalesce(excluded.active,activity.active),seconds=activity.seconds+excluded.seconds').run(s.user.id,now,active?now:null,seconds);
 }
 function startPresence(){
+ for(const form of document.querySelectorAll('form[action="/edit-user"],form[action="/create-user"]')){
+   const summary=document.createElement('p');summary.className='notice access-summary';summary.setAttribute('aria-live','polite');
+   form.querySelector('button').before(summary);
+   const refresh=()=>{
+     const checked=[...form.querySelectorAll('[name=cap]:checked')],caps=checked.map(x=>x.value);
+     const admin=form.elements.role?.value==='admin',settings=caps.includes('tab_settings');
+     const has=k=>caps.includes(k),tabs=checked.filter(x=>x.value.startsWith('tab_')).map(x=>x.parentElement.textContent.trim());
+     if(admin)for(const key of ['Campaigns','Templates','WhatsApp chats'])if(!tabs.includes(key))tabs.push(key);
+     const clients=admin&&has('allClients')?'All current and future clients':[...form.querySelectorAll('[name=client_id]:checked')].map(x=>x.parentElement.textContent.trim()).join(', ')||'None';
+     const actions=[];
+     if((admin||has('send'))&&(admin||has('tab_campaigns')))actions.push('Queue and send campaigns');
+     if((admin||has('send'))&&(admin||has('tab_conversations')))actions.push('Reply');
+     if((admin||has('templates'))&&(admin||has('tab_templates')))actions.push('Submit templates');
+     if((admin||has('deleteCampaigns'))&&(admin||has('tab_campaigns')))actions.push('Delete campaigns');
+     if((admin||has('contacts'))&&(admin||has('tab_conversations')))actions.push('Manage opt-outs');
+     if(settings&&(admin||has('connection')))actions.push('Sender settings');
+     if(settings&&admin)actions.push('Aggregate reports and social links');
+     if(settings&&(has('addClients')||form.querySelector('[data-retained]')))actions.push('Add clients');
+     if(admin&&has('updates'))actions.push('Publish desktop releases');
+     summary.textContent=form.elements.enabled&&!form.elements.enabled.checked?'Disabled · No sign-in':'Access on save · '+(admin?'Admin':'Employee')+'\nClients · '+clients+'\nTabs · '+(tabs.join(', ')||'None')+'\nKey actions · '+(actions.join(', ')||'None')+'\nSecurity Center · Owner only';
+   };
+   form.addEventListener('change',refresh);refresh();
+ }
+ const theme=document.querySelector('#theme');
+ if(theme){
+   function apply(dark){
+     document.documentElement.classList.toggle('night',dark);
+     theme.setAttribute('aria-pressed',String(dark));theme.textContent=dark?'Light mode':'Dark mode';
+   }
+   try{apply(localStorage.getItem('bs-theme')==='dark')}catch{apply(false)}
+   theme.onclick=()=>{
+     apply(!document.documentElement.classList.contains('night'));
+     try{localStorage.setItem('bs-theme',theme.getAttribute('aria-pressed')==='true'?'dark':'light')}catch{}
+   };
+ }
+ const banner=document.querySelector('#connection');
+ const network=ok=>{
+   if(!banner)return;
+   banner.hidden=false;
+   banner.querySelector('span').textContent=ok?'Back online. Refresh to verify current data before retrying.':'Connection lost. Displayed data may be stale. Check history before retrying any action.';
+ };
+ if(banner){
+   banner.querySelector('button').onclick=()=>location.reload();
+   banner.querySelector('button:last-child').onclick=()=>banner.hidden=true;
+   if(!navigator.onLine)network(false);
+   window.addEventListener('offline',()=>network(false));
+   window.addEventListener('online',()=>network(true));
+ }
+ const message=document.querySelector('main > p.notice[role=status]');
+ if(message){
+   const close=document.createElement('button');close.type='button';close.textContent='Dismiss';close.className='remove';close.onclick=()=>message.remove();message.append(' ',close);
+ }
+ for(const nav of document.querySelectorAll('nav'))nav.addEventListener('keydown',e=>{
+   const links=[...nav.querySelectorAll('a')],i=links.indexOf(e.target);
+   if(i<0||e.altKey||e.ctrlKey||e.metaKey)return;
+   const target={ArrowRight:(i+1)%links.length,ArrowLeft:(i+links.length-1)%links.length,Home:0,End:links.length-1}[e.key];
+   if(Number.isInteger(target)){e.preventDefault();links[target].focus()}
+ });
+ // Do not reveal a restored client page while revalidating the current session.
+ window.addEventListener('pagehide',()=>{document.body.hidden=true});
+ window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
+
+ for(const input of document.querySelectorAll('input[data-filter]')){
+   const state=input.closest('#device-list')?.querySelector('#device-state');
+   const update=()=>{
+     const term=input.value.trim().toLowerCase();
+     let matches=0;
+     for(const item of document.querySelectorAll(input.dataset.filter)){
+       const value=item.querySelector('h2')?.textContent||item.textContent;
+       item.hidden=!value.toLowerCase().includes(term)||!!(state?.value&&item.dataset.state!==state.value);
+       if(!item.hidden)matches++;
+     }
+     const result=input.parentElement.nextElementSibling;
+     if(result?.matches('output'))result.textContent=matches+' matching';
+   };
+   input.addEventListener('input',update);state?.addEventListener('change',update);
+ }
  for(const item of document.querySelectorAll('.security form')){
   const op=item.elements.namedItem('op')?.value;
-  if(['reset','all','revoke','suspend'].includes(op))item.addEventListener('submit',e=>{
-   if(!confirm('Confirm this action? Affected sessions will be closed.'))e.preventDefault();
+  if(['reset','all','revoke','suspend','out'].includes(op))item.addEventListener('submit',e=>{
+   const target=item.closest('article')?.querySelector('b')?.textContent||'all accounts';
+   if(!confirm(item.querySelector('button').textContent+' · '+target+'? Affected sessions will be closed.'))e.preventDefault();
   });
  }
  const local=document.querySelector('#pc-owner');
@@ -610,8 +848,8 @@ function startPresence(){
  if(!csrf)return;
  let last=Date.now();
  for(const event of ['pointerdown','keydown','wheel','touchstart'])document.addEventListener(event,()=>{last=Date.now();},{passive:true});
- const ping=()=>void fetch('/presence',{method:'POST',body:new URLSearchParams({csrf,active:document.visibilityState==='visible'&&document.hasFocus()&&Date.now()-last<120000?'1':'0'})}).then(r=>{if(r.status===401)location.replace('/')}).catch(()=>{});
- ping();setInterval(ping,30000);document.addEventListener('visibilitychange',ping);
+ const ping=()=>void fetch('/presence',{method:'POST',body:new URLSearchParams({csrf,epoch:document.querySelector('meta[name=access-epoch]')?.content||'',active:document.visibilityState==='visible'&&document.hasFocus()&&Date.now()-last<120000?'1':'0'})}).then(r=>{if(r.status===409||r.status===401||r.status===403||r.redirected){document.body.replaceChildren();location.replace('/')}else if(!r.ok)network(false)}).catch(()=>network(false));
+ ping();setInterval(ping,30000);document.addEventListener('visibilitychange',ping);window.addEventListener('online',ping);
 }
 
 function profilePage(s){
@@ -625,11 +863,15 @@ function profilePage(s){
 function permissions(user,profiles,s){
  const cap=user?[...navigation(user)]:JSON.parse('["tab_clients","tab_profile","tab_settings"]'), access=JSON.parse(user?.clients||'[]');
  const nav='<fieldset><legend>Navigation · client tabs open inside a client</legend>'+Object.entries(tabsAccess).map(([id,label])=>'<label><input type="checkbox" name="cap" value="tab_'+id+'"'+(cap.includes('tab_'+id)?' checked':'')+'> '+label+'</label>').join('')+'<small>Employees with Team see a directory. History shows their own activity. Only admins and the owner can import or export contacts.</small></fieldset>';
- return nav+(owner(s)?'<label><input type="checkbox" name="cap" value="updates"'+(cap.includes('updates')?' checked':'')+'> Manage desktop releases (admins only)</label>':'')+'<fieldset><legend>Account permissions</legend><small>Admins have all client actions except Add clients by default. Settings is required for client and sender changes.</small>'+Object.entries(caps).filter(([key])=>key!=='addClients'||owner(s)).map(([id,label])=>'<label><input type="checkbox" name="cap" value="'+id+'"'+(cap.includes(id)?' checked':'')+'> '+esc(label)+'</label>').join('')+
+ return nav+(!owner(s)&&cap.includes('addClients')?'<small data-retained>Add clients grant retained by owner</small>':'')+(owner(s)?'<label><input type="checkbox" name="cap" value="updates"'+(cap.includes('updates')?' checked':'')+'> Manage desktop releases (admins only)</label>':'')+'<fieldset><legend>Account permissions</legend><small>Admins have all client actions except Add clients by default. Settings is required for client and sender changes.</small>'+Object.entries(caps).filter(([key])=>key!=='addClients'||owner(s)).map(([id,label])=>'<label><input type="checkbox" name="cap" value="'+id+'"'+(cap.includes(id)?' checked':'')+'> '+esc(label)+'</label>').join('')+
  '</fieldset><fieldset><legend>Assigned clients</legend>'+(owner(s)?'<label><input type="checkbox" name="cap" value="allClients"'+(cap.includes('allClients')?' checked':'')+'> All current and future clients (admin only)</label>':'')+profiles.map(c=>'<label><input type="checkbox" name="client_id" value="'+c.id+'"'+(access.includes(c.id)?' checked':'')+'> '+esc(c.name)+'</label>').join('')+'</fieldset>';
 }
 function teamPage(s){
  const profiles=clientsFor(s.user);
+  const matches=profiles.filter(c=>c.name.trim().toLowerCase()==='samer'),samer=matches.length===1?matches[0]:null;
+  const presets='<label>Employee preset<select id="employee-preset"><option value="">Custom</option><option value="inbox">Inbox only</option><option value="marketing">Marketing employee</option>'+
+    (samer?'<option value="samer" data-client="'+esc(samer.id)+'">Samer employee</option>':'')+
+    '</select></label><small>Check assigned clients and permissions before saving. Only the owner can import contacts or export recipient numbers.</small>';
  if(!admin(s)){
    const visible=db.prepare('SELECT * FROM users WHERE enabled=1 ORDER BY name').all().map(u=>{
      const shared=clientsFor(u).filter(c=>profiles.some(p=>p.id===c.id));
@@ -647,16 +889,46 @@ function teamPage(s){
   const state=!user.enabled?'Deactivated':!record?.seen||now-record.seen>75000?'Offline':record.active&&now-record.active<=75000?'Active in app':'Idle';
   const id='<input type="hidden" name="id" value="'+user.id+'">';
   return '<article><h3>'+esc(user.name)+'</h3><p>'+esc(user.username)+' · '+esc(user.role)+' · '+(user.enabled?'Enabled':'Disabled')+'</p>'+
+   (owner(s)?'<details><summary>Effective access and workload</summary><p>'+esc(user.enabled&&!user.temporary?[...Object.keys(actions),'manage-chat','import','export','brand'].filter(a=>allowed({user},a)).join(', '):'No active access')+'</p>'+clientsFor(user).map(c=>{
+    const w=dashboard.workspace(c.id).workload(user.id);
+    return '<p>'+esc(c.name)+' · '+w.assigned+' assigned · '+w.unresolved+' unresolved · Median first reply, 30 days · '+(w.median===null?'No sample':w.median+' s ('+w.n+')')+'</p>';
+   }).join('')+'</details>':'')+
    (owner(s)?'<p>'+state+' · '+Math.round((record?.seconds||0)/60)+' estimated active minutes</p><small>Last seen '+date(record?.seen)+'</small><p>Campaigns '+(counts['campaign-created']||0)+' · Messages queued '+(counts['messages-queued']||0)+' · Templates '+(counts['template-created']||0)+' · Submitted '+(counts['template-submitted']||0)+' · Meta accepted '+(counts['message-accepted']||0)+'</p><a href="/history?user='+user.id+'">View history</a>':'')+
    (editable?'<details><summary>Edit access</summary>'+form(s,'/edit-user',id+input('name','Display name','text',user.name)+roles(user.role)+'<label><input type="checkbox" name="enabled"'+(user.enabled?' checked':'')+'> Enabled</label>'+permissions(user,profiles,s),'Save access')+
     form(s,'/reset-user',id+pass('password','New temporary password'),'Reset password')+'</details>':'')+'</article>';
  }).join('');
  const tickets=db.prepare('SELECT t.*,u.username FROM tickets t JOIN users u ON u.id=t.user_id WHERE reply IS NULL ORDER BY t.id DESC').all().filter(t=>allClients(s.user)||manages(s,getUser(t.user_id)));
- return '<h1>Team</h1><div class="grid"><section><h2>Create team account</h2>'+form(s,'/create-user',input('username','Username')+input('name','Display name')+pass('password','Temporary password')+roles('employee')+permissions(null,profiles,s),'Create account')+'</section>'+
- '<section><h2>Open requests</h2>'+(tickets.map(t=>'<article><b>'+esc(t.username)+' · '+esc(t.kind)+'</b><p>'+esc(t.message)+'</p>'+form(s,'/resolve-ticket','<input type="hidden" name="id" value="'+t.id+'"><label>Reply<textarea name="reply" maxlength="1500" required></textarea></label>','Reply and close')+'</article>').join('')||'<p>No open requests.</p>')+'</section></div><div class="grid">'+rows+'</div>';
+ return '<h1>Team</h1><div class="grid"><section><h2>Create team account</h2>'+form(s,'/create-user',input('username','Username')+input('name','Display name')+pass('password','Temporary password')+roles('employee')+presets+permissions(null,profiles,s),'Create account')+'</section>'+
+ '<section><h2>Open requests</h2>'+(tickets.map(t=>'<article><b>'+esc(t.username)+' · '+esc(t.kind)+'</b><p>'+esc(t.message)+'</p>'+form(s,'/resolve-ticket','<input type="hidden" name="id" value="'+t.id+'"><label>Reply<textarea name="reply" maxlength="1500" required></textarea></label>','Reply and close')+'</article>').join('')||'<p>No open requests.</p>')+'</section></div><label>Find team members or activity<input type="search" data-filter="#staff article"></label><output></output><div class="grid" id="staff">'+rows+'</div>';
 }
 const backupRoot=process.env.BLACKSWAN_BACKUP_DIR||'backups';
 mkdirSync(backupRoot,{recursive:true,mode:0o700});
+// Single-page, numeric-only report. No embedded HTML, external resources or customer text.
+function totalsPDF(totals,query){
+ const period=['from','until'].map(k=>query.get(k)?new Date(query.get(k)).toISOString().slice(0,10):'open');
+ const labels={entries:'Audience entries',people:'Unique people',attempts:'Attempts',sent:'Sent',received:'Received',opened:'Read',rejected:'Rejected',uncertain:'Uncertain',provider_failed:'Provider failures',answered:'Answered',read_pct:'Read / received (%)',response_pct:'Answered / entries (%)',estimated_usd:'Estimated USD'};
+ const text=(x,y,size,value)=>'BT /F1 '+size+' Tf '+x+' '+y+' Td ('+String(value).replace(/[()\\]/g,'\\$&')+') Tj ET\n';
+ let stream='0.06 0.14 0.20 rg 0 738 595 104 re f 1 1 1 rg\n'+text(42,804,11,'BLACKSWAN   /   WHATSAPP MARKETING')+text(42,762,25,'Campaign performance')+
+ '0.08 0.18 0.24 rg\n'+text(42,705,11,'Created UTC    '+period.join('   to   ')+'    /    End excluded')+text(42,684,10,'Campaign selection    '+(query.getAll('campaign_ids').length||'All')+'    /    Demo campaigns excluded');
+ let y=639;
+ for(const [k,label] of Object.entries(labels)){
+  stream+='0.83 0.89 0.91 RG 42 '+(y-10)+' m 550 '+(y-10)+' l S\n'+text(42,y,12,label)+text(437,y,12,totals[k]??'Unavailable');
+  y-=36;
+ }
+ stream+=text(42,134,10,'Cost uses the current estimate per attempt. A missing rate or denominator is unavailable.')+text(42,108,10,'Generated '+new Date().toISOString());
+ const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>','<< /Length '+stream.length+' >>\nstream\n'+stream+'endstream'];
+ let out='%PDF-1.4\n',xref='xref\n0 6\n0000000000 65535 f \n';
+ objects.forEach((obj,i)=>{xref+=String(out.length).padStart(10,'0')+' 00000 n \n';out+=(i+1)+' 0 obj\n'+obj+'\nendobj\n'});
+ return Buffer.from(out+xref+'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+out.length+'\n%%EOF\n','ascii');
+}
+function healthMark(file){
+ if(publicUrl)try{return stamp(statSync('/var/lib/blackswan-health/'+file).mtimeMs)}catch{}
+ return 'Unknown';
+}
+function verifiedSnapshot(name){
+ if(!/^snapshot-[0-9T.-]+Z-[a-f0-9]{8}$/.test(name))return 'Unknown';
+ try{return JSON.parse(readFileSync(join(backupRoot,name,'manifest.json'),'utf8')).verified?'Passed at creation':'Unknown'}catch{return 'Missing'}
+}
 function snapshot(){
  const name='snapshot-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID().slice(0,8), pending=join(backupRoot,'.'+name);
  mkdirSync(pending,{mode:0o700});
@@ -667,7 +939,11 @@ function snapshot(){
  }
  const copied=new DatabaseSync(join(pending,'profiles.db'));
  try{copied.exec('DELETE FROM sessions');}finally{copied.close();}
- writeFileSync(join(pending,'manifest.json'),JSON.stringify({files,created:new Date().toISOString()}),{mode:0o600});
+ for(const file of files){
+  const copy=new DatabaseSync(join(pending,file),{readOnly:true});
+  try{if(!copy.prepare("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").get()||copy.prepare('PRAGMA quick_check').get().quick_check!=='ok')throw Error('Snapshot check failed');}finally{copy.close()}
+ }
+ writeFileSync(join(pending,'manifest.json'),JSON.stringify({files,verified:true,created:new Date().toISOString()}),{mode:0o600});
  renameSync(pending,join(backupRoot,name));
  // Existing Team installations retain all local snapshots until the operator opts in.
  if(publicUrl&&process.env.BLACKSWAN_PRUNE_LOCAL_7D==='1'){
@@ -680,13 +956,20 @@ function automaticBackup(){
  try{audit(null,'backup-created','',snapshot());}
  catch(error){console.error('Backup failed:',error.message);alertOwner(null,'backup-failed','Check server logs and backup storage.');}
 }
-setInterval(automaticBackup,1800000).unref();
+let polling=false,lastWorker=0;
+setInterval(async()=>{
+ if(polling)return;
+ polling=true;
+ try{await dashboard.tick();lastWorker=Date.now()}catch{audit(null,'worker-failed')}finally{polling=false}
+},5000).unref();
+let nextSnapshot=Date.now()+1800000;
+setInterval(()=>{nextSnapshot=Date.now()+1800000;automaticBackup()},1800000).unref();
 setInterval(()=>db.prepare('DELETE FROM sessions WHERE expiry<?').run(Date.now()),3600000).unref();
 function historyPage(s,q){
  if(!owner(s)){
    const ids=clientsFor(s.user).map(c=>c.id);
    const rows=db.prepare('SELECT * FROM audit WHERE user_id=? ORDER BY id DESC LIMIT 250').all(s.user.id).filter(a=>!a.client||ids.includes(a.client)).slice(0,50);
-   return '<h1>My history</h1><section>'+rows.map(a=>'<p>'+date(a.time)+' · '+esc(a.action.replaceAll('-',' '))+' · '+esc(a.detail)+'</p>').join('')+'</section>';
+   return '<h1>My history</h1><section>'+rows.map(a=>'<p>'+date(a.time)+' · '+esc(a.action.replaceAll('-',' '))+' · '+esc(hideMobile(a.detail))+'</p>').join('')+'</section>';
  }
  const user=number(q.get('user')),action=q.get('action')||'',page=Math.max(1,Math.min(1000000,number(q.get('page'))));
  const rows=db.prepare(`SELECT a.*,u.username,p.name AS client_name FROM audit a LEFT JOIN users u ON u.id=a.user_id LEFT JOIN profiles p ON p.id=a.client
@@ -806,13 +1089,14 @@ async function webhook(req,res,url){
    const payload=JSON.parse(bytes);
    for(const entry of payload.entry||[])for(const change of entry.changes||[]){
      if(change.field==='message_template_status_update'&&entry.id){
-       for(const c of db.prepare('SELECT id FROM profiles WHERE waba=?').all(String(entry.id)))dashboard.workspace(c.id).templateEvent(change.value);
+       for(const c of db.prepare('SELECT id FROM profiles WHERE waba=?').all(String(entry.id)))dashboard.workspace(c.id).templateEvent(change.value,entry.time);
        continue;
      }
      if(change.field!=='messages'||!change.value?.metadata?.phone_number_id)continue;
      const client=db.prepare('SELECT id,waba FROM profiles WHERE sender=?').get(change.value.metadata.phone_number_id);
      if(client&&(!client.waba||client.waba===entry.id))dashboard.workspace(client.id).ingest(change.value);
    }
+   set('lastWebhook',Date.now());
    return res.writeHead(200).end('OK');
  }catch{return res.writeHead(400).end();}
 }
@@ -901,7 +1185,7 @@ async function launch(){
  await pause;
  const go=()=>location.replace(info.next||'/start');
  if(!info.error&&!info.warning&&!info.release&&root.dataset.failure!=='1'){go();return;}
- step.hidden=true;offer.hidden=false;
+ step.hidden=true;offer.hidden=false;offer.setAttribute('aria-labelledby','update-title');$('#offer h2').id='update-title';
  const m=info.release;
  const problem=info.error||info.warning||((info.failed||root.dataset.failure==='1')?'The previous installation did not complete. Your existing app was retained. Retry or contact your administrator.':'');
  $('#offer h2').textContent=m?(m.rollback?'Restoring ':'BlackSwan ')+m.version+(m.mandatory?' · Required':' is available'):info.error?'Server unavailable':'Update unavailable';
@@ -917,7 +1201,10 @@ async function launch(){
  const mb=n=>(n/1048576).toFixed(1)+' MB';
  skip.hidden=m.mandatory;
  detail.textContent=mb(m.bytes)+' · The app will restart automatically.';
+ let downloading=false;
  download.onclick=async()=>{
+   if(downloading)return;
+   downloading=true;bar.value=0;
    bar.hidden=false;download.hidden=skip.hidden=true;
 
    detail.textContent='Starting download…';
@@ -940,6 +1227,7 @@ async function launch(){
      }
      if(!installing)throw Error();
    }catch{
+     downloading=false;
      detail.textContent='Update failed. Check your connection and folder permissions.';
      bar.hidden=true;skip.hidden=m.mandatory;skip.textContent='Later';download.hidden=false;download.textContent='Try again';
 
@@ -971,7 +1259,7 @@ const server=http.createServer(async(req,res)=>{
   s=session(req);
   if(req.method==='POST'){
    if(req.headers.origin!==origin||!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded'))return html(res,layout('Request blocked','<section><h1>This request could not be verified</h1><p>Open the sign-in page again and retry.</p><a href="/start">Back to log in</a></section>'),403);
-   const data=await body(req,route==='/save-draft'?23000000:route==='/import'?6000000:24000);
+   const data=await body(req,route==='/save-draft'?23000000:['/import','/import-preview'].includes(route)?6000000:24000);
    if(route==='/download-update'&&desktop)return await downloadUpdate(data,res);
    if(installing&&['/batch','/test','/reply'].includes(route))return res.writeHead(409).end();
    if(route==='/server-address'){
@@ -1021,9 +1309,11 @@ const server=http.createServer(async(req,res)=>{
    if(s.user.temporary&&!['/logout','/password','/presence'].includes(route))return res.writeHead(403).end();
    if(route==='/security'){
     if(!owner(s))return res.writeHead(403).end();
-    destination='/security';securityAction(s,data);return redirect(res,destination);
+    destination='/security';securityAction(s,data);
+    if(['readNotice','dismiss'].includes(data.get('op')))destination='/security?notifications=open#security-notifications';
+    return redirect(res,destination);
    }
-   if(route==='/presence'){presence(s,val(data,'active')==='1');return res.writeHead(204).end();}
+   if(route==='/presence'){if(data.get('epoch')&&data.get('epoch')!==epoch(s))return res.writeHead(409).end();presence(s,val(data,'active')==='1');return res.writeHead(204).end();}
    if(accountPaths.has(route)){
     destination=['/password','/ticket'].includes(route)?'/profile':route==='/backup'?'/history':route==='/logout'?'/':'/team';
     if(['/password','/ticket'].includes(route)&&!s.user.temporary&&!hasTab(s,'profile')||route==='/backup'&&!owner(s)||['/create-user','/edit-user','/reset-user','/resolve-ticket'].includes(route)&&(!admin(s)||!hasTab(s,'team')))return res.writeHead(403).end();
@@ -1050,16 +1340,72 @@ const server=http.createServer(async(req,res)=>{
      audit(s.user.id,'client-opened',client);
      return redirect(res,'/');
    }
-   if(!selected||data.get('profile_id')!==selected.id)return html(res,layout('Client changed','<section>Client changed. <a href="/choose">Select a client again</a>.</section>',s),409);
-   if(route==='/review-status')return json(res,await dashboard.workspace(selected.id).checkReviews());
+   if(!selected||data.get('profile_id')!==selected.id||(data.has('access_epoch')&&data.get('access_epoch')!==epoch(s)))return html(res,layout('Client changed','<section>Client changed. <a href="/choose">Select a client again</a>.</section>',s),409);
+   if(route==='/inbox-sync'){
+     data.set('tab','conversations');
+     return json(res,dashboard.workspace(selected.id).inboxSync(data,s));
+   }
+   if(route==='/operation-result'){
+    const result=dashboard.workspace(selected.id).outcome(s.user.id,val(data,'operation_id'));
+    return result?json(res,result):res.writeHead(404).end();
+   }
+   if(route==='/import-preview')return json(res,dashboard.workspace(selected.id).preflight(data));
+   // Validate before resolving list tokens, even on forms opened before a downgrade.
+   if(!admin(s)&&['/create','/queue-wave','/batch','/schedule-preview','/schedule-control'].includes(route)){
+    const fields={
+     '/create':['label','template','lang','composition','params','link_value','audience'],
+     '/queue-wave':['id','previous','from_settings','audience'],
+     '/schedule-control':['ref','revision','control']
+    };
+    const batch=['id','from_settings','wave','wave_token','size','local_time','time_zone','offset','confirm'];
+    const keys=new Set(['profile_id','tab','csrf','access_epoch','operation_id',...(fields[route]||batch)]);
+    for(const key of data.keys()){
+     if(!keys.has(key))return res.writeHead(403).end('Reopen Campaigns to use your current permissions.');
+     if(key!=='link_value'&&data.getAll(key).length!==1)return res.writeHead(400).end('Duplicate field.');
+    }
+    if(route==='/create'||route==='/queue-wave'){
+     const n=data.get('audience');
+     if(!/^[1-9][0-9]*$/.test(n)||!Number.isSafeInteger(Number(n))||Number(n)>limit('campaign'))
+      return res.writeHead(400).end('Enter a positive recipient count within the campaign limit.');
+     data.set('exclude_prior','1');
+    }
+   }
+   if(route==='/schedule-preview'){
+    try{return json(res,dashboard.workspace(selected.id).schedulePreview(data))}
+    catch{return res.writeHead(422).end()}
+   }
+   if(admin(s)&&!owner(s)&&['/audience-preview','/create','/queue-wave'].includes(route)&&!dashboard.workspace(selected.id).resolveLists(data))
+     return res.writeHead(409).end('List selection expired. Reopen Campaigns.');
+   if(route==='/audience-preview'){
+     const plan=dashboard.workspace(selected.id).preview(data);
+     const available=budgetWindow(s.user.id,selected.id,Date.now());
+     const warnings=[];
+     if(!plan.selected)warnings.push('No eligible recipients');
+     if(!selected.sender)warnings.push('No sender configured');
+     if(!val(data,'composition'))warnings.push('Choose a saved approved template or verify a manual template separately');
+     if(setting('halt')||setting('maintenance'))warnings.push('Sending paused');
+     if(plan.selected>limit('campaign'))warnings.push('Above campaign limit');
+     if(plan.selected>limit('approval')||number(val(data,'parent'))>0)warnings.push('Owner approval required');
+     if(plan.selected>available.attempts)warnings.push('Exceeds your remaining daily attempts');
+     if(plan.cost==null)warnings.push('Cost estimate not configured');
+     else if(plan.cost>available.cents)warnings.push('Exceeds remaining estimated budget');
+     return json(res,{...plan,warnings});
+    }
+   if(route==='/review-status'){
+    const prior=epoch(s),result=await dashboard.workspace(selected.id).checkReviews(),fresh=session(req);
+    if(!fresh||epoch(fresh)!==prior||!allowed(fresh,'review-status'))return res.writeHead(409).end();
+    return json(res,result);
+   }
    destination='/?tab='+dashboard.activeTab(data.get('tab'));
    if(route==='/queue-wave'||(data.has('from_settings')&&['/batch','/stop'].includes(route)))destination='/?tab=campaigns&settings='+number(data.get('id'));
-   if(['/reply','/seen'].includes(route))destination+='&campaign='+Math.max(0,number(data.get('campaign')))+'&thread='+Math.max(0,number(data.get('thread')));
-   if(['/reply','/seen'].includes(route)&&['read','unread','unanswered'].includes(data.get('state')))destination+='&state='+data.get('state');
-   const result=await dashboard.workspace(selected.id).action(route,data,s.user.id,s.token);
-   const kind=({'/create':'campaign-created','/queue-wave':'wave-queued','/save-draft':'template-submitted','/submit-draft':'template-submitted','/delete-campaign':'campaign-deleted','/social':'client-updated'})[route]||route.slice(1);
+   if(['/reply','/seen','/manage-chat'].includes(route))destination+='&campaign='+Math.max(0,number(data.get('campaign')))+'&thread='+Math.max(0,number(data.get('thread')));
+   if(['/reply','/seen','/manage-chat'].includes(route)&&['mine','assigned','free'].includes(data.get('assignment')))destination+='&assignment='+data.get('assignment');
+   if(['/reply','/seen','/manage-chat'].includes(route)&&['read','unread','unanswered'].includes(data.get('state')))destination+='&state='+data.get('state');
+   const result=await dashboard.workspace(selected.id).action(route,data,s.user.id,s.token,admin(s));
+   const kind=result?.saved?'draft-saved':({'/create':'campaign-created','/queue-wave':'wave-queued','/save-draft':'template-submitted','/submit-draft':'template-submitted','/delete-campaign':'campaign-deleted','/social':'client-updated'})[route]||route.slice(1);
    audit(s.user.id,kind,selected.id,result?.label||val(data,'label')||val(data,'template')||val(data,'draft_id')||val(data,'id'));
    if(result?.recipientCount)audit(s.user.id,'messages-queued',selected.id,result.recipientCount);
+   if(route==='/seen'&&data.get('inline')==='1')return res.writeHead(204).end();
    return redirect(res,destination);
   }
   if(req.method!=='GET')return res.writeHead(405).end();
@@ -1085,15 +1431,18 @@ const server=http.createServer(async(req,res)=>{
   if(s.notice&&['/','/choose','/clients','/profile','/team','/history','/settings','/security'].includes(route))notice(s,null);
   if(s.user.temporary&&route!=='/profile')return redirect(res,'/profile');
   if(!s.user.temporary&&Object.hasOwn(tabsAccess,route.slice(1))&&!hasTab(s,route.slice(1)))return res.writeHead(403).end('Permission required.');
-  if(route==='/security')return owner(s)?html(res,layout('Security Center',center(s),s,s.notice,'security')):res.writeHead(403).end();
+  if(route==='/security')return owner(s)?html(res,layout('Security Center',center(s,url.searchParams.get('notifications')==='open'),s,s.notice,'security')):res.writeHead(403).end();
   if(route==='/profile')return html(res,layout('Profile',profilePage(s),s,s.notice||(s.user.temporary?'Change your temporary password to activate this account.':'')));
   if(route==='/team')return html(res,layout('Team',teamPage(s),s,s.notice));
   if(route==='/history')return html(res,layout('History',historyPage(s,url.searchParams),s,s.notice));
   const clients=clientsFor(s.user),selected=clients.find(c=>c.id===s.client);
   if(route==='/clients'||route==='/choose'){
     if(route==='/choose'&&clients.length===1)return redirect(res,landing(s));
-    if(s.client)db.prepare('UPDATE sessions SET client=NULL WHERE token=?').run(s.token);
-    s.client=null;
+    if(s.client){
+      db.prepare('UPDATE sessions SET client=NULL WHERE token=?').run(s.token);
+      s.context_revision=one('SELECT context_revision FROM sessions WHERE token=?',s.token).context_revision;
+      s.client=null;
+    }
     return html(res,layout('Clients',cards(s,clients),s,s.notice));
   }
   if(route==='/settings'){
@@ -1112,12 +1461,15 @@ const server=http.createServer(async(req,res)=>{
     return html(res,layout(dashboard.tabs[tab],workspace.page(url.searchParams,s),s,s.notice,tab));
   }
   if(url.searchParams.get('profile')!==selected.id)return res.writeHead(403).end();
+  if(!owner(s)&&['/chat-media','/sent-image'].includes(route))return res.writeHead(403).end();
   if(route==='/sent-image'&&canView(s,'conversations')){
     const sent=workspace.sentImage(number(url.searchParams.get('seq')));
     if(sent?.image)return res.writeHead(200,{'Content-Type':sent.mime}).end(sent.image);
   }
   if(route==='/chat-media'&&canView(s,'conversations')){
-    const media=await workspace.attachment(number(url.searchParams.get('seq'))).catch(()=>null);
+    const prior=epoch(s),media=await workspace.attachment(number(url.searchParams.get('seq'))).catch(()=>null);
+    const current=session(req);
+    if(!current||epoch(current)!==prior||!canView(current,'conversations'))return res.writeHead(409).end();
     if(!media)return res.writeHead(404,{'Content-Type':'text/plain'}).end('Media unavailable. Check the original WhatsApp inbox.');
     if(media.download)res.setHeader('Content-Disposition','attachment; filename="whatsapp-attachment.'+media.ext+'"');
     return res.writeHead(200,{'Content-Type':media.mime,'Content-Length':media.bytes.length}).end(media.bytes);
@@ -1126,14 +1478,20 @@ const server=http.createServer(async(req,res)=>{
    const draft=workspace.draftById(number(url.searchParams.get('id')));
    if(draft?.image)return res.writeHead(200,{'Content-Type':draft.mime}).end(draft.image);
   }
-  if(['/report','/contacts.csv'].includes(route)&&!admin(s))return res.writeHead(403).end('Administrator permission required.');
-  if(route==='/contacts.csv'&&!allowed(s,'export'))return res.writeHead(403).end();
+  if(['/report','/contacts.csv'].includes(route)&&!allowed(s,'export'))return res.writeHead(403).end('Owner permission required.');
+  if(['/summary.csv','/summary.pdf'].includes(route)&&(!allowed(s,'summary')||!canView(s,'campaigns')))return res.writeHead(403).end();
   if(route==='/contacts.csv'){
     audit(s.user.id,'contacts-exported',selected.id);
     return res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="contacts.csv"'}).end(workspace.contactsCSV());
   }
-  if(route==='/report'&&canView(s,'campaigns')){
-   const cell=value=>'"'+String(value??'').replaceAll('"','""')+'"';
+  if(['/summary.csv','/summary.pdf'].includes(route)&&canView(s,'campaigns')&&allowed(s,'summary')){
+    const totals=workspace.metrics(url.searchParams);
+    audit(s.user.id,'summary-exported',selected.id,route);
+    if(route==='/summary.pdf')return res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="summary.pdf"','Cache-Control':'no-store'}).end(totalsPDF(totals,url.searchParams));
+    return res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="summary.csv"'}).end(Object.keys(totals).join(',')+'\r\n'+Object.values(totals).join(','));
+  }
+  if(route==='/report'&&canView(s,'campaigns')&&allowed(s,'export')){
+   const cell=value=>'"'+String(value??'').replace(/^(?=\s*[=+@\-\t\r])/,"'").replaceAll('"','""')+'"';
    const rows=workspace.report(number(url.searchParams.get('id'))).map(row=>[row.phone,row.status,row.sent,row.received,row.opened,row.answered,row.attempted?new Date(row.attempted).toISOString():'',row.detail,row.wave].map(cell).join(','));
    return res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="campaign-results.csv"'}).end(['phone,status,sent,received,read,answered,attempted_utc,detail,wave',...rows].join('\r\n'));
   }

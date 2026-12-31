@@ -36,6 +36,16 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
  errors=[]
  page.on('pageerror',lambda e:errors.append(str(e)))
  try:
+  page.set_default_timeout(6000)
+  page.on('dialog',lambda d:d.accept() if ('Confirm queue?' in d.message or d.message.startswith('Send up to ')) else d.dismiss())
+  def choose(name):
+   picker=page.locator('.wave-new form[method=get]')
+   for box in picker.locator('[name=source]').all():
+    box.set_checked(box.get_attribute('value')==name)
+   expect(form.locator('button')).to_be_disabled()
+   with page.expect_navigation():
+    picker.locator('button').click()
+   expect(form.locator('[name=source]')).to_have_value(name)
   start(old)
   with sqlite3.connect(root/'data/profiles.db') as db:db.execute("INSERT INTO profiles(id,name) VALUES ('default','Test fixture')")
   page.goto(origin)
@@ -65,24 +75,25 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
   expect(page.locator('#wave-pending')).to_have_text('1')
   expect(page.locator('#wave-blocked')).to_have_text('1')
   previous=form.locator('[name=previous]').input_value()
-  form.locator('[name=source]').select_option('Store')
+  choose('Store')
   expect(form.locator('button')).to_be_disabled()
-  form.locator('[name=source]').select_option('Online')
+  choose('Online')
   expect(page.locator('#wave-size')).to_have_text('4')
-  expect(page.locator('#wave-used')).to_have_text('0')
+  # Online includes one attempted Store contact via cross-list membership.
+  expect(page.locator('#wave-used')).to_have_text('1')
   form.locator('[name=order]').select_option('newest')
   form.locator('[name=audience]').fill('2')
   expect(page.locator('#wave-size')).to_have_text('2')
   snap('wave_preview')
   form.locator('button').click()
-  expect(page.locator('.notice').first).to_contain_text('Wave 2 queued')
+  expect(page.locator('.notice:visible').filter(has_text='queued').first).to_contain_text('Wave 2 queued')
   assert len(numbers())==1
   assert sql("select phone from jobs where wave=2 order by phone")==[('9647701234568',),('9647701234569',)]
   assert sql("SELECT phone FROM jobs WHERE status='pending' AND wave=1")==[('9647701234564',)]
   post('/queue-wave',id=cid,previous=previous,audience='2',source='Online')
   assert len(sql('select * from waves where campaign=?',cid))==2
   wave2=page.locator('tbody tr').filter(has_text='Wave 2')
-  wave2.locator('summary').click()
+  wave2.locator('.wave-send > summary').click()
   wave2.locator('[name=confirm]').fill('SEND')
   wave2.locator('button').click()
   wait_count(3)
@@ -90,11 +101,11 @@ with tempfile.TemporaryDirectory() as folder,sync_playwright() as pw:
   assert numbers()==['9647701234561','9647701234569','9647701234568'],numbers()
   assert sql("SELECT phone FROM jobs WHERE status='pending' AND wave=1")==[('9647701234564',)]
   snap('waves')
-  form.locator('[name=source]').select_option('Store')
+  choose('Store')
   form.locator('[name=move_pending]').check()
   expect(page.locator('#wave-size')).to_have_text('1')
   form.locator('button').click()
-  expect(page.locator('.notice').first).to_contain_text('Wave 3 queued')
+  expect(page.locator('.notice:visible').filter(has_text='queued').first).to_contain_text('Wave 3 queued')
   assert sql("SELECT phone FROM jobs WHERE wave=3")==[('9647701234564',)]
   assert not sql("SELECT phone FROM jobs WHERE wave=1 AND status='pending'")
   assert len(sql("select * from jobs where campaign=?",cid))==6

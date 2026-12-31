@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory() as tmp,sync_playwright() as pw:
    f.writestr('xl/worksheets/sheet1.xml','<worksheet><sheetData><row><c r="A1"><v>7701234567</v></c></row></sheetData></worksheet>')
   page.locator('#csv').set_input_files(path)
   page.wait_for_function("document.querySelector('#phones').value==='07701234567'")
+  page.locator('[name=consent]').check()
   page.locator('form[action="/import"] button').click()
   page.get_by_text('City.xlsx',exact=True).first.wait_for()
   page.goto(origin+'/?tab=campaigns')

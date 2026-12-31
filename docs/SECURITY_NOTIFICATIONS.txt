@@ -1,0 +1,11 @@
+Hosted UI review | Security Center
+Use only the focused commit on the verified PR 10 base 5a83c56fea86d5bb3484b148c4ab62f26bea65b7.
+server/app.mjs renders a native disclosure with owner-scoped read status, short
+labels, timestamps, a bounded scroll region and a return link after either action.
+tests/smoke.mjs covers closed and open states, latest 30, per-action redirects,
+unread count and dismissal. docs/CHANGES.md records the change.
+No schema, installer, authorization or delivery changes.
+Node 24 synthetic smoke suite passed using IPC in place of local TCP. Confirm
+keyboard access, narrow widths, both themes and scrolling in Windows WebView2.
+Review against current hosted files, run normal smoke and obtain owner approval
+before packaging hosted code. Roll back by reverting this change only.
