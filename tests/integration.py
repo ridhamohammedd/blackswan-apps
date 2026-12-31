@@ -126,5 +126,30 @@ try:
  status,body_text,_=request('POST','/review-status',urllib.parse.urlencode(dict(csrf=csrf,profile_id='default')),{'Content-Type':'application/x-www-form-urlencoded'})
  assert status==200 and json.loads(body_text)[-1]['label']=='Accepted'
  print('PASS signed webhook, out-of-order receipts, duplicate reply, counts, reply, delete, persistence')
+ post('/save-draft',template='named_greeting',body='Dear {{1}}',samples='Example',footer='Studio',lang='en',intent='save')
+ with db() as con:
+  tid,state=con.execute("select id,status from compositions where name='named_greeting'").fetchone()
+  assert state=='DRAFT'
+ post('/submit-draft',draft_id=tid)
+ obj=json.loads((root/'events.jsonl').read_text().splitlines()[-1])['body']
+ assert obj['components'][0]['example']['body_text']==[['Example']]
+ assert obj['components'][1]==dict(type='FOOTER',text='Studio')
+ post('/refresh-draft',draft_id=tid)
+ post('/create',composition=tid,label='Timed',audience=1,params='Sam')
+ with db() as con:
+  cid=con.execute("select id from campaigns where label='Timed'").fetchone()[0]
+ post('/batch',id=cid,size=1,confirm='SEND',time_zone='Asia/Baghdad',offset='+03:00',local_time='2037-01-15T10:00')
+ with db() as con:
+  assert con.execute("select state from scheduled where cid=?",(cid,)).fetchone()==('waiting',)
+  con.execute("update scheduled set due=? where cid=?",(int(time.time()*1000),cid))
+ # No desktop or browser connected while the server runs the scheduled job.
+ for _ in range(80):
+  time.sleep(.1)
+  with db() as con:
+   if con.execute("select state from scheduled where cid=?",(cid,)).fetchone()==('finished',):break
+ else:raise AssertionError('scheduled dispatch did not complete')
+ obj=json.loads((root/'events.jsonl').read_text().splitlines()[-1])['body']
+ assert obj['template']['components'][0]['parameters'][0]['text']=='Sam'
+ print('PASS separate draft, sample, footer, actual server timer, client offline and mock campaign variable')
 finally:
  if proc.poll() is None:stop()

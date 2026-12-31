@@ -1,30 +1,49 @@
-BlackSwan | Employee audience privacy | Hosted UI and server review
-Base PR #8 ee42b7e350201c87b176acc94bc4976c961a658e on cead685d.
-Local reconstruction fa593e5 matched all five PR diff blob prefixes.
-Review only. No deployment, live data, real sends, schema, credential or Windows changes.
+BlackSwan hosted R4 | PR #9 integration candidate | 31 December 2026
 
-server/app.mjs restricts audience preview to admin and owner. Employee create and
-queue-wave accept only ordinary campaign fields and one positive recipient count.
-server/dashboard.mjs omits list controls, totals, preview data and wave source
-metadata from staff HTML. Queuing uses the current client's eligible pool in
-import order, excludes prior campaigns as in the checked default, and rolls
-back on shortage. Campaign metrics and existing manual send confirmation remain.
-No new permission grants. Existing campaign and batch titles remain visible.
+This is a review branch. Production has not been changed.
+GitHub parent b13749b8276a3dd1eb7f2cd0da2c7b1973d10746 includes PR #8 and PR #9.
+The hosted runtime was prepared separately on the saved hosted-pr8-r4
+manual-mode acceptance source. Its seven server files matched the saved
+deployment manifest. The archived integration chain includes issue #6
+through patch 05, reconciled PR #8, owner privacy and R4 manual fixes.
+Do not apply #8, #9 or the old migrations again on top of this tree.
+Live server hashes have not been checked.
 
-tests/smoke.mjs covers admin and owner visibility, send and monitor roles,
-direct preview, forged filters, invalid counts, shortage rollback, duplicate
-protection and queueing 200 distinct synthetic recipients without sending.
-Node 24.24.0 syntax checks and smoke assertions passed via in-memory request
-transport to the real handler with temporary SQLite databases. Standard
-node tests/smoke.mjs blocked by loopback EACCES. Repeat normally and in WebView2.
+Changes relative to hosted-pr8-r4
+server/app.mjs enforces privileges before resolving lists. Employee creation
+and wave requests accept one positive count plus the relevant campaign,
+template and session fields. Reject audience selectors on batch and schedule
+routes too. Staff cannot select follow-up audiences or preview availability.
+server/dashboard.mjs removes employee selectors, totals, aliases and wave
+sources and requires an exact eligible count inside each transaction.
+Preserve campaign metrics and names, manual confirmation, sender-specific
+prior exclusions, suppression and current limits. Owners keep raw list names.
+Admins keep R4 scoped aliases. Raw contacts and imports stay owner-only.
+No schema, Windows 5.6.5, signing, dependency or service changes from R4.
 
-Before release
-Verify deployed hosted-pr8-r4 hashes and compare #6 patches 04/05 first.
-Port only the focused commit to the verified tree. Do not replace R4 with PR #8.
-R4 controls shown in the owner's screenshot are absent from PR #8. Cover its
-list IDs, list counts, exclusions, tag and follow-up selectors, contact directory,
-preflight, schedules, history, exports and equivalent endpoints. Retain required
-template fields and staff session/revision safeguards when mapping the allowlist.
-Verify no list metadata in HTML, JSON, hidden inputs or errors for employees.
-Repeat isolated tests with R4 and obtain independent review and owner release approval.
-Rollback by reverting the reviewed change on the verified base. No migration.
+Verification on disposable data with Node 24
+bash tests/lab/check.sh passed, including normal HTTP smoke, mock dispatch,
+hosted authentication, role and quota checks, restart and migration tests.
+Additional tests passed for privacy, mixed, drafts, seen, lab/overlap,
+lab/pr8 with archived 5.6.5, lab/manual, lab/controls, lab/buttons,
+lab/commit, lab/inbox-dom, lab/after and lab/ordering.
+200 distinct recipients stayed pending. Insufficient counts rolled back.
+The scheduler simulation used eight clients and 960 overlapping ticks.
+No live messages. Chromium executable unavailable here. Repeat browser,
+filter and inbox tests and browser-enabled smoke on a browser-equipped host.
+
+Release checks
+Compare all deployed server hashes with docs/R4-BASE.sha256 from the
+installation root. Stop on a mismatch and reconcile current code first.
+Obtain independent review and test in Windows 5.6.5 WebView2. Check all roles,
+downgrades, switching clients, variable templates, links, count-only waves,
+schedule confirmation and masked history. Use synthetic data only.
+Require owner release approval and a fresh protected, restore-tested backup.
+Drain work without restarting active sends. During maintenance preserve
+the current server directory and stage only the verified server files.
+Keep data, keys and service configuration in place. Run one process.
+Check health, sign-in, role views, pending queues, schedules and backup
+health before reopening. Keep automatic button actions off.
+If checks fail, stop the candidate and reinstate the preserved R4 code.
+Keep the current databases and reconcile uncertain sends before resuming.
+Do not restore an older database over newer writes or replay queued sends.

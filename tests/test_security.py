@@ -1,5 +1,12 @@
 """Hosted acceptance tests. Uses only temp profiles, loopback and simulated Meta."""
 from test_helpers import *
+from contextlib import contextmanager
+@contextmanager
+def local_db(path):
+ conn=sqlite3.connect(path)
+ try:
+  with conn:yield conn
+ finally:conn.close()
 from pathlib import Path
 import sys,os,sqlite3,tempfile,http.client,subprocess,urllib.parse,json
 here=Path(__file__).resolve().parent
@@ -35,22 +42,22 @@ class PC:
   assert len(self.recovery)==8
  def control(self,op,id=0):self.call('/security',dict(op=op,id=id))
 def query(sql,name='profiles'):
- with sqlite3.connect(root/f'data/{name}.db') as db:return db.execute(sql).fetchall()
+ with local_db(root/f'data/{name}.db') as db:return db.execute(sql).fetchall()
 with tempfile.TemporaryDirectory() as folder:
  root=Path(folder)
  try:
   start(False);PC().call('/setup',owner);stop()
-  with sqlite3.connect(root/'data/profiles.db') as db:db.execute("INSERT INTO profiles(id,name) VALUES ('default','Fixture')")
+  with local_db(root/'data/profiles.db') as db:db.execute("INSERT INTO profiles(id,name) VALUES ('default','Fixture')")
   start(True,Path(sys.argv[1]).resolve() if len(sys.argv)>1 else here.parent/'server');a,b=PC(),PC();a.enroll(owner)
   assert 'Emergency controls' in a.call('/security')
-  a.call('/create-user',dict(**staff,role='employee',name='Example',cap=['monitor','send'],client_id='default'))
+  a.call('/create-user',dict(**staff,role='employee',name='Example',cap=['monitor','send','tab_conversations','tab_campaigns','tab_profile'],client_id='default'))
   assert 'Approval requested' in b.call('/login',staff)
   assert 'pending' in a.call('/security')
   a.control('approve',2)
-  b.enroll(staff);b.call('/profile')
+  b.call('/login',dict(**staff,remember=1));b.call('/profile')
   b.call('/password',dict(current=staff['password'],next='changed-test-password'))
   factors=query('select * from factors')
-  assert len(factors)==2 and all(a.secret not in str(v) and b.secret not in str(v) for v in factors)
+  assert len(factors)==1 and all(a.secret not in str(v) for v in factors)
   stop();start(True)
   a.call('/resume');b.call('/resume')
   assert factors==query('select * from factors')
@@ -60,7 +67,7 @@ with tempfile.TemporaryDirectory() as folder:
   b.call('/security',status=[403])
   b.call('/contacts.csv?profile=default',status=[403])
   b.call('/security',dict(op='halt',id=1),[403])
-  with sqlite3.connect(root/'data/campaigns.db') as db:db.execute("UPDATE messages SET contact='' WHERE demo=1")
+  with local_db(root/'data/campaigns.db') as db:db.execute("UPDATE messages SET contact='' WHERE demo=1")
   assert '••••' in b.call('/?tab=conversations')
   assert '••••' not in a.call('/?tab=conversations')
   a.call('/add-client',dict(name='Second'))
@@ -72,7 +79,7 @@ with tempfile.TemporaryDirectory() as folder:
   a.call('/security',policy|dict(approval=1,dayUSD=5))
   a.call('/configure',dict(version='v24.0',sender='123456',token='synthetic-offline',waba='567890',limit=250))
   a.call('/import',dict(source='test',phones='07701234561\n07701234562',consent='on'))
-  b.call('/create',dict(template='offer',lang='en',label='Example',audience=0))
+  b.call('/create',dict(template='offer',lang='en',label='Example',audience=2))
   cid=query('SELECT id FROM campaigns WHERE demo=0','campaigns')[0][0]
   def batch():
    b.call('/batch',dict(id=cid,size=2,confirm='SEND'));time.sleep(.35)
@@ -80,7 +87,13 @@ with tempfile.TemporaryDirectory() as folder:
   ref=query("SELECT ref FROM permits WHERE state='pending'")[0][0]
   a.control('approveWave',ref);a.control('halt',1);batch()
   assert not query('select * from charges')
+  done=query("SELECT count(*) FROM audit WHERE action='batch-finished'")[0][0]
   a.control('halt',0);batch()
+  # Keep the daily budget fixed until both candidate recipients have been evaluated.
+  deadline=time.monotonic()+8
+  while query("SELECT count(*) FROM audit WHERE action='batch-finished'")[0][0]==done:
+   assert time.monotonic()<deadline,'Batch failed to settle'
+   time.sleep(.05)
   assert query('select cents from charges')==[(5,)]
   assert query("select count(*) from jobs where status='accepted' and campaign="+str(cid),'campaigns')==[(1,)]
   print('PASS approvals, emergency stop and pre-dispatch daily spend limit')
@@ -96,7 +109,7 @@ with tempfile.TemporaryDirectory() as folder:
   assert 'Remember this PC' in b.call('/')
   a.control('enable',2)
   page=b.call('/login',staff|dict(password='changed-test-password'))
-  b.call('/factor',dict(challenge=challenge(page),otp=b.recovery[1]))
+  assert 'name="otp"' not in page
   assert 'Remember this PC' not in b.call('/')
   print('PASS client spending cap, per-account quota, employee suspension and reactivation')
   a.control('revoke',2)

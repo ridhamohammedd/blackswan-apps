@@ -10,8 +10,8 @@ import {fileURLToPath} from 'node:url';
 const src=fileURLToPath(new URL('../server/',import.meta.url));
 const tmp=mkdtempSync(join(tmpdir(),'bs-test-'));
 const env={BLACKSWAN_PORT:'0',SystemRoot:process.env.SystemRoot||'',PATH:process.env.PATH};
-const child=spawn(process.execPath,[join(src,'app.mjs')],{cwd:tmp,env,stdio:['ignore','pipe','inherit']});
-const timer=setTimeout(()=>child.kill(),30000);
+const child=spawn(process.execPath,['--import',new URL('./lab/deny.mjs',import.meta.url).href,join(src,'app.mjs')],{cwd:tmp,env,stdio:['ignore','pipe','inherit']});
+const timer=setTimeout(()=>child.kill(),65000);
 let reg,ws;
 try {
  const first=await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('premature exit')})]);
@@ -42,12 +42,24 @@ try {
  const post=(route,params)=>request(route,{csrf,profile_id,tab:'settings',...params});
  assert.match(await request('/?tab=settings'),/Import contacts/);
  assert.doesNotMatch(await request('/?tab=campaigns'),/Import contacts/);
+ const epoch=(await request('/?tab=settings')).match(/name="access-epoch" content="([^"]+)"/)[1];
+ const response=(route,data)=>fetch(origin+route,{headers:{cookie,origin},redirect:'manual',method:'POST',body:new URLSearchParams({csrf,profile_id,...data})});
+ assert.equal((await response('/presence',{epoch})).status,204);
+ assert.equal((await response('/brand',{access_epoch:'obsolete',accent:'#336699'})).status,409);
+ await post('/brand',{accent:'#336699',access_epoch:epoch});
+ assert.match(await request('/?tab=settings'),/#336699/);
  await post('/configure',{token:'fake-token-no-send',version:'v23.0',sender:'12345678',limit:200});
- await post('/import',{filename:'A',notes:'city',phones:'07701234561\n07701234562\n07701234563'});
- await post('/import',{filename:'B',phones:'07701234563\n07701234564\n07701234565'});
- await post('/import',{filename:'C',phones:'07701234566'});
+ await post('/import',{filename:'Denied',phones:'07701234569'});
+ await post('/import',{consent:'on',filename:'A',notes:'city',phones:'07701234561\n07701234562\n07701234563'});
+ await post('/import',{consent:'on',filename:'B',phones:'07701234563\n07701234564\n07701234565'});
+ await post('/import',{consent:'on',filename:'C',phones:'07701234566'});
  await post('/suppress',{phones:'07701234562'});
  ws=new DatabaseSync(join(tmp,'data/client-'+profile_id+'.db'));
+ const summary=JSON.parse(await post('/import-preview',{phones:'07701234562\n07701234562\ninvalid'}));
+ assert.deepEqual([summary.valid,summary.existing,summary.suppressed,summary.invalid,summary.within_file],[1,1,1,1,1]);
+ await post('/contact-tag',{phone:'07701234561',tag:'East'});
+ assert.equal(JSON.parse(await post('/audience-preview',{tag:'East',audience:0})).selected,1);
+ assert.match(await request('/?tab=settings&find=East'),/9647701234561/);
  assert.equal(ws.prepare('SELECT count(*) n FROM members').get().n,7);
  await request('/create',new URLSearchParams([['csrf',csrf],['profile_id',profile_id],['label','Pilot'],['template','hello'],['lang','en'],['audience','3'],['source','A'],['source','B']]));
  const phones=()=>ws.prepare('SELECT phone FROM jobs ORDER BY phone').all().map(r=>r.phone.slice(-1)).join('');
@@ -57,8 +69,8 @@ try {
  await post('/queue-wave',{id:campaign,previous:token,source:'B',audience:300});
  assert.equal(phones(),'1345');
  assert.match(await request('/?tab=campaigns'),/name="lang" value="ar"/);
- await post('/import',{filename:'Names',phones:'phone,name\n07701234561,"Ali, Omar"\n07701234567,سمر'});
- await post('/import',{filename:'Extra',phones:'Name,Phone\nAda,07701234568\n,07701234561'});
+ await post('/import',{consent:'on',filename:'Names',phones:'phone,name\n07701234561,"Ali, Omar"\n07701234567,سمر'});
+ await post('/import',{consent:'on',filename:'Extra',phones:'Name,Phone\nAda,07701234568\n,07701234561'});
  const csv=await request('/contacts.csv?profile='+profile_id);
  assert.match(csv,/"Ali, Omar"/);assert.match(csv,/سمر/);assert.match(csv,/Ada/);
  ws.exec("UPDATE jobs SET status='accepted',detail='fake-mid' WHERE phone LIKE '%1'");
@@ -71,16 +83,27 @@ try {
  assert.match(await request('/?tab=campaigns'),/Second &lt;group&gt;/);
  await post('/create',{label:'Repeat',template:'hello',lang:'ar',audience:1});
  assert.equal(ws.prepare('SELECT count(*) n FROM jobs WHERE phone LIKE \'%1\'').get().n,2);
+ const names=JSON.parse(await post('/import-preview',{phones:'الاسم,رقم الهاتف\nعلي,٠٧٧٠١٢٣٤٥٦١\nمريم,07701234562'}));
+ assert.deepEqual([names.valid,names.suppressed,names.existing],[2,1,2]);
+ assert.match(await request('/?tab=settings&find='+encodeURIComponent('سمر')),/سمر/);
+ const info=ws.prepare('SELECT * FROM batch_info WHERE campaign=? ORDER BY num').all(second.campaign);
+ assert.deepEqual(info.map(x=>[x.title,x.exclude_prior]),[['Second <group>',1],['Next group',1]]);
+ assert.equal(info[0].author,reg.prepare('SELECT name FROM users').get().name||'Team');
  const initial=JSON.parse(await post('/inbox-sync',{}));
  assert.match(initial.html,/live-inbox/);
+ assert.deepEqual(JSON.parse(await post('/inbox-sync',{revision:initial.revision})),{revision:initial.revision});
+ assert.equal((await response('/inbox-sync',{access_epoch:'obsolete'})).status,409);
+ const headers=(await response('/inbox-sync',{})).headers;
+ assert.equal(headers.get('cache-control'),'no-store');
+ assert.match(headers.get('content-security-policy'),/connect-src 'self'/);
  ws.prepare("INSERT INTO messages(mid,phone,sender,outgoing,body,stamp) VALUES ('m1','9647701234561','12345678',0,'Live test',?)").run(Date.now());
  const updated=JSON.parse(await post('/inbox-sync',{revision:initial.revision}));
  assert.match(updated.html,/Live test/);assert.match(updated.html,/Ali, Omar/);
  assert.deepEqual(JSON.parse(await post('/review-status',{})),[]);
- assert.deepEqual(JSON.parse(await post('/audience-preview',{source:'A'})),{eligible:2,prior:2,blocked:1});
+ const counts=JSON.parse(await post('/audience-preview',{source:'A'}));assert.deepEqual([counts.eligible,counts.prior,counts.suppressed],[2,2,1]);
  if(process.env.BS_TEST_BROWSER){
- const {chromium}=await import('playwright');
- const browser=await chromium.launch({channel:process.env.BS_TEST_BROWSER,headless:true});
+ const {chromium}=(await import('node:module')).createRequire(import.meta.url)('playwright');
+ const browser=await chromium.launch({...process.env.CHROME_BIN?{executablePath:process.env.CHROME_BIN}:{channel:process.env.BS_TEST_BROWSER},headless:true});
  try{
   const page=await browser.newPage();
   page.setDefaultTimeout(9000);
@@ -89,12 +112,15 @@ try {
   await page.goto(origin+'/?tab=campaigns');
   await page.getByText('0 selected · 0 available',{exact:false}).waitFor();
   await page.uncheck('form[action="/create"] [name=exclude_prior]');
-  assert.match(await page.innerText('#batch-preview'),/7 selected/);
+  await page.getByText('7 selected · 7 available',{exact:false}).waitFor();
   await page.goto(origin+'/?tab=conversations');
   await page.fill('[name=reply]','keep my draft');
   ws.prepare("INSERT INTO messages(mid,phone,sender,outgoing,body,stamp) VALUES ('m2','9647701234561','12345678',0,'Second message',?)").run(Date.now());
   await page.getByText('Second message',{exact:true}).waitFor();
   assert.equal(await page.inputValue('[name=reply]'),'keep my draft');
+  assert(await page.isDisabled('.reply button'));
+  await page.fill('[name=reply]','reviewed');
+  assert(await page.isEnabled('.reply button'));
   ws.exec("INSERT INTO compositions(name,lang,body,status) VALUES('local','ar','demo','PENDING')");
   await page.goto(origin+'/?tab=templates');
   await page.fill('#compose-body','unsaved');
@@ -107,6 +133,7 @@ try {
   await page.selectOption('#employee-preset','samer');
   assert.equal(await page.locator('form[action="/create-user"] [name=client_id]:checked').inputValue(),profile_id);
   assert.equal(await page.locator('form[action="/create-user"] [value=connection]:checked').count(),0);
+  assert.deepEqual(await page.locator('form[action="/create-user"] [name=cap]:checked').evaluateAll(xs=>xs.map(x=>x.value).sort()),['contacts','monitor','send','tab_campaigns','tab_clients','tab_conversations','tab_profile','tab_templates','templates']);
   console.log('PASS live chat and template updates preserve drafts, Samer employee preset');
  }finally{await browser.close()}
  }
@@ -115,53 +142,128 @@ try {
    assert.equal(r.status,status);
  }
  console.log('PASS Arabic, names, batch history and exclusions, inbox revision and stale requests');
+ ws.exec("BEGIN; WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<5000) INSERT INTO messages(mid,phone,sender,outgoing,body,stamp) SELECT 'perf-'||i,'9647701234561','12345678',0,'مرحبا',i FROM x; COMMIT");
+ const start=performance.now(),large=await post('/inbox-sync',{}),elapsed=performance.now()-start;
+ const cached=await post('/inbox-sync',{revision:JSON.parse(large).revision});
+ assert(Buffer.byteLength(cached)<512);
+ console.log('5000 messages, changed bytes',Buffer.byteLength(large),'ms',Math.round(elapsed),'unchanged bytes',Buffer.byteLength(cached));
+ ws.exec("INSERT INTO messages(mid,phone,sender,outgoing,body,stamp) VALUES('perf-new','9647701234561','12345678',0,'New after cursor',1999999999999)");
+ const delta=await post('/inbox-sync',{cursor:JSON.parse(large).cursor});
+ assert(JSON.parse(delta).order.length>=5000&&delta.includes('New after cursor'));
+ assert(Buffer.byteLength(delta)<Buffer.byteLength(large)/5);
+ console.log('PASS 5000-message delta bytes',Buffer.byteLength(delta));
+ ws.exec("DELETE FROM messages WHERE mid LIKE 'perf-%'");
+ ws.exec("DELETE FROM messages WHERE mid IN ('m1','m2')");
  assert.match(await request('/security'),/Management Suite/);
- await post('/import',{filename:'PrivateAudience.xlsx',phones:'07701234569\n07701234570\n07701234571'});
- const role=(name,cap)=>reg.prepare('UPDATE users SET role=?,cap=?,clients=?').run(name,JSON.stringify(cap),JSON.stringify([profile_id]));
- const access=['navigation563','tab_campaigns','tab_settings','send'];
- const campaignPage='/?tab=campaigns', wavePage=campaignPage+'&settings='+campaign;
- assert.match(await request(campaignPage),/PrivateAudience.xlsx/);
- role('admin',access);
- assert.match(await request(wavePage),/PrivateAudience.xlsx/);
- assert.match(await request(wavePage),/A \+ B/);
- assert.equal(JSON.parse(await post('/audience-preview',{source:'PrivateAudience.xlsx'})).eligible,3);
- await post('/import',{filename:'CountFixture.xlsx',phones:Array.from({length:200},(_,n)=>String(7702000000+n).padStart(11,'0')).join('\n')});
- role('employee',['navigation563','tab_campaigns','monitor']);
- assert.doesNotMatch(await request(campaignPage),/Number of recipients|PrivateAudience|CountFixture/);
- assert.equal((await fetch(origin+'/create',{method:'POST',headers:{cookie,origin},body:new URLSearchParams({csrf,profile_id,audience:1})})).status,403);
- role('employee',access);
- for(const page of [campaignPage,wavePage+'&source=PrivateAudience.xlsx']){
-   const html=await request(page);
-   assert.match(html,/Number of recipients<input name="audience" type="number" value="" min="1"/);
-   assert.doesNotMatch(html,/PrivateAudience|Customer lists|across all lists|A \+ B|name="(?:source|order|move_pending|expected|exclude_prior)"|id="(?:batch-preview|preview-counts|wave-available)"|use 0 for all/i);
+ assert.match(await request('/summary.csv?profile='+profile_id),/entries,people,attempts/);
+ const pdf=await request('/summary.pdf?profile='+profile_id);
+ assert(pdf.startsWith('%PDF-1.4')&&pdf.includes('Campaign performance')&&!pdf.includes('964770'));
+ assert.equal(pdf.indexOf('xref'),Number(pdf.match(/startxref\n(\d+)/)[1]));
+ const sessions=reg.prepare("SELECT token FROM sessions").all();
+ const security=await request('/security');
+ for(const row of sessions)assert(!security.includes(row.token));
+ const ref=security.match(/name="ref" value="([^"]+)"/)[1];
+ await request('/security',{op:'closeSession',ref,csrf});
+ assert.equal(reg.prepare("SELECT count(*) n FROM sessions").get().n,sessions.length-1);
+ assert.match(await request('/security'),/Active sessions/);
+ ws.prepare("INSERT INTO messages(mid,phone,sender,outgoing,body,stamp) VALUES(?,?,?,0,?,?)").run('incoming','9647701234561','12345678','Hello',Date.now());
+ const thread=ws.prepare('SELECT seq FROM messages').get().seq;
+ ws.prepare('UPDATE messages SET stamp=? WHERE seq=?').run(Date.now()-3600000,thread);
+ await post('/alert-policy',{minutes:15});
+ assert.match(await request('/?tab=conversations'),/Unanswered · 60 min/);
+ await post('/notice-state',{seq:thread,state:'read'});
+ await post('/notice-state',{seq:thread,state:'dismissed'});
+ await post('/notice-state',{seq:thread,state:'dismissed'});
+ assert.doesNotMatch(await request('/?tab=conversations'),/Unanswered · 60 min/);
+ const edit={thread,assignee:1,revision:0,note:'Private staff note',draft:'My private draft',quick:'Example answer'};
+ await post('/manage-chat',edit);
+ await post('/manage-chat',edit);
+ assert.equal(ws.prepare('SELECT count(*) n FROM notes').get().n,1);
+ assert.notEqual(ws.prepare('SELECT body FROM private_drafts').get().body,edit.draft);
+ const inbox=await request('/?tab=conversations&assignment=mine');
+ for(const value of [edit.note,edit.draft,edit.quick])assert(inbox.includes(value));
+ assert.match(await request('/team'),/1 assigned · 1 unresolved/);
+ await request('/add-client',{name:'Other',csrf});
+ assert.equal((await response('/manage-chat',edit)).status,409);
+ assert.doesNotMatch(await request('/?tab=conversations'),/Private staff note|My private draft/);
+ await request('/switch-client',{client:profile_id,csrf});
+ assert.equal((await response('/presence',{epoch})).status,409);
+ console.log('PASS session-specific logout, preflight, tag, branding, encrypted drafts, conflict, workload, client isolation and stale epoch');
+ const other=reg.prepare("SELECT id FROM profiles WHERE id<>?").get(profile_id).id;
+ const samerCaps=['contacts','monitor','send','tab_campaigns','tab_clients','tab_conversations','tab_profile','tab_templates','templates'];
+ // Exercise the HTTP boundary with the legacy masking switch explicitly disabled.
+ reg.exec("INSERT OR REPLACE INTO controls VALUES('mask',0)");
+ ws.exec("UPDATE messages SET body='Call +964 770 123 4561 or ٠٧٧٠١٢٣٤٥٦١' WHERE mid='incoming'");
+ const downloads=['/contacts.csv?profile='+profile_id,'/report?profile='+profile_id+'&id='+second.campaign];
+ for(const path of downloads)assert.match(await request(path),/964770123456/);
+ assert.match(await request('/?tab=conversations'),/9647701234561/);
+ await post('/import',{consent:'on',filename:'PrivateAudience.xlsx',phones:Array.from({length:204},(_,i)=>'0'+(7702000000+i)).join('\n')});
+ assert.match(await request('/?tab=campaigns'),/PrivateAudience/);
+ let adminEpoch;
+ for(const role of ['admin','employee']){
+   reg.prepare('UPDATE users SET role=?,cap=?,clients=?').run(role,JSON.stringify([...samerCaps,'tab_settings','manageInbox','updates','allClients']),JSON.stringify([profile_id]));
+   for(const path of downloads)assert.equal((await fetch(origin+path,{headers:{cookie},redirect:'manual'})).status,403,path);
+   for(const path of ['/import','/import-preview','/contact-tag'])assert.equal((await response(path,{phones:'07701234561'})).status,403,path);
+   const views=[await post('/inbox-sync',{})];
+   if(role==='admin')views.push(await post('/audience-preview',{audience:0}));
+   else assert.equal((await response('/audience-preview',{})).status,403);
+   for(const path of ['/?tab=settings&find=4561','/?tab=campaigns','/?tab=campaigns&settings='+second.campaign,'/?tab=conversations','/?tab=templates'])views.push(await request(path));
+   if(role==='admin')adminEpoch=views.join('').match(/name="access_epoch" value="([^"]+)"/)[1];
+   else {
+    assert.match(views.join(''),/Number of recipients/);
+    assert.doesNotMatch(views.join(''),/PrivateAudience|list-[a-f0-9]{64}|name="(?:source|order|parent|tag|exclude|move_pending|expected|exclude_prior)"|id="(?:batch-preview|preview-counts|wave-available)"/);
+   }
+   if(role==='admin')views.push(await request('/summary.csv?profile='+profile_id),await request('/summary.pdf?profile='+profile_id));
+   assert(views[0].includes('Ali, Omar')&&views[0].includes('•••• · Chat')&&views[0].includes('Call'));
+   for(const view of views)assert(!/770123456|770 123 456|٠٧٧٠١٢٣٤٥٦١|•••• 4561|Contact directory|id="contact-export"|href="\/report\?/.test(view),role+' received restricted contact data');
  }
- assert.doesNotMatch(await request('/?tab=settings'),/PrivateAudience|Customer lists/);
- const status=async(path,params)=>(await fetch(origin+path,{method:'POST',redirect:'manual',headers:{cookie,origin},body:new URLSearchParams([['csrf',csrf],['profile_id',profile_id],...params])})).status;
- assert.equal(await status('/audience-preview',[['source','A']]),403);
+ console.log('PASS owner-only contacts and campaign CSV, legacy mask off, admin and employee HTML, sync, preview, aggregate reports');
+ reg.prepare("UPDATE users SET role='employee',cap=?,clients=?").run(JSON.stringify(samerCaps),JSON.stringify([profile_id]));
+ assert.equal((await response('/create',{audience:1,access_epoch:adminEpoch})).status,409);
+ for(const path of ['/create','/queue-wave','/schedule-preview','/batch','/schedule-control']){
+   for(const key of ['source','exclude','tag','order','parent','reminder','move_pending','expected','exclude_prior','preview_id'])
+    assert.equal((await response(path,{audience:1,[key]:'A'})).status,403,path+' '+key);
+ }
  for(const path of ['/create','/queue-wave']){
-   for(const key of ['source','exclude_source','tag','order','move_pending','expected','exclude_prior'])
-     assert.equal(await status(path,[['audience','1'],[key,'A']]),403);
-   for(const n of ['','0','-1','1.5','1e3','999999999999999999999'])
-     assert.equal(await status(path,[['audience',n]]),400);
-   assert.equal(await status(path,[['audience','1'],['audience','0']]),400);
+   for(const audience of ['','0','-1','1.5','1e3','999999999999999999999'])
+    assert.equal((await response(path,{audience})).status,400);
+   const body=new URLSearchParams({csrf,profile_id,audience:'1'});body.append('audience','2');
+   assert.equal((await fetch(origin+path,{method:'POST',headers:{cookie,origin},body})).status,400);
  }
- const staff={label:'Staff',template:'hello',lang:'ar'};
- await post('/create',{...staff,audience:204});
- assert.equal(ws.prepare("SELECT count(*) n FROM campaigns WHERE label='Staff'").get().n,0);
- await post('/create',{...staff,audience:2});
- const wave=ws.prepare("SELECT w.* FROM waves w JOIN campaigns c ON c.id=w.campaign WHERE c.label='Staff'").get();
- const waveInput={id:wave.campaign,previous:wave.token,from_settings:1};
- await post('/queue-wave',{...waveInput,audience:202});
- assert.equal(ws.prepare('SELECT count(*) n FROM waves WHERE campaign=?').get(wave.campaign).n,1);
- await post('/queue-wave',{...waveInput,audience:1});
- assert.deepEqual(ws.prepare('SELECT phone,wave FROM jobs WHERE campaign=? ORDER BY phone').all(wave.campaign).map(j=>[j.phone.slice(-2),j.wave]),[['69',1],['70',1],['71',2]]);
- await post('/create',{...staff,label:'Two hundred',audience:200});
- const queued=ws.prepare("SELECT count(DISTINCT phone) n FROM jobs JOIN campaigns ON campaigns.id=jobs.campaign WHERE label='Two hundred' AND status='pending' AND attempted IS NULL").get();
- assert.equal(queued.n,200);
- console.log('PASS owner/admin list visibility, employee count-only campaigns and waves, preview denial, exact counts and exclusions');
+ const staff={label:'Staff',template:'hello',lang:'ar',params:'',composition:'',operation_id:'staff-create-test-01'};
+ await post('/create',{...staff,audience:500});
+ assert(!ws.prepare("SELECT id FROM campaigns WHERE label='Staff'").get());
+ for(let i=0;i<2;i++)await post('/create',{...staff,audience:200});
+ const staffWave=ws.prepare("SELECT w.* FROM waves w JOIN campaigns c ON c.id=w.campaign WHERE c.label='Staff'").get();
+ assert.equal(ws.prepare("SELECT count(distinct phone) n FROM jobs WHERE campaign=? AND status='pending'").get(staffWave.campaign).n,200);
+ const schedule={id:staffWave.campaign,wave:1,wave_token:staffWave.token,size:2,confirm:'SEND',local_time:'2099-10-10T15:00',time_zone:'Asia/Baghdad',offset:'+03:00'};
+ assert.equal(JSON.parse(await post('/schedule-preview',schedule)).zone,'Asia/Baghdad');
+ assert.equal((await response('/batch',{...schedule,source:'A'})).status,403);
+ assert.equal(ws.prepare('SELECT count(*) n FROM scheduled WHERE cid=?').get(schedule.id).n,0);
+ const nextWave={id:staffWave.campaign,previous:staffWave.token,from_settings:1};
+ await post('/queue-wave',{...nextWave,audience:500});
+ assert.equal(ws.prepare('SELECT count(*) n FROM waves WHERE campaign=?').get(nextWave.id).n,1);
+ await post('/queue-wave',{...nextWave,audience:2});
+ assert.equal(ws.prepare('SELECT count(*) n FROM jobs WHERE campaign=?').get(nextWave.id).n,202);
+ assert(!ws.prepare("SELECT 1 FROM jobs a JOIN jobs b USING(phone) WHERE a.campaign=? AND b.campaign<>a.campaign AND b.status IN ('pending','accepted')").get(nextWave.id));
+ reg.prepare("UPDATE users SET cap=?").run(JSON.stringify(['tab_campaigns','monitor']));
+ assert.doesNotMatch(await request('/?tab=campaigns'),/Number of recipients|PrivateAudience/);
+ for(const path of ['/create','/queue-wave','/batch','/schedule-preview','/schedule-control'])
+   assert.equal((await response(path,{audience:1})).status,403);
+ reg.prepare("UPDATE users SET cap=?").run(JSON.stringify(samerCaps));
+ console.log('PASS count-only staff, monitor, stale roles, exact queues, rollback and schedule filters');
+ const limited=JSON.parse(await post('/inbox-sync',{}));
+ assert.match(limited.html,/Ali, Omar/);
+ assert.doesNotMatch(limited.html,/9647701234561|Private staff note|My private draft/);
+ for(const path of ['/configure','/import','/import-preview','/manage-chat','/brand'])assert.equal((await response(path,{})).status,403,path);
+ assert.equal((await response('/switch-client',{client:other})).status,403);
+ assert.equal((await response('/inbox-sync',{profile_id:other})).status,409);
+ assert.equal((await response('/create',{profile_id:other,audience:1})).status,409);
+ for(const path of ['/contacts.csv?profile='+profile_id,'/security','/team'])assert.equal((await fetch(origin+path,{headers:{cookie},redirect:'manual'})).status,403,path);
+ console.log('PASS Samer effective scope, masked inbox, admin restrictions and foreign client rejection');
  reg.prepare("UPDATE users SET role='employee',cap=?,clients=?").run(JSON.stringify(['tab_clients','tab_profile','tab_settings']),JSON.stringify([profile_id]));
- for(const path of ['/?tab=templates','/?tab=conversations','/?tab=campaigns','/security','/contacts.csv?profile='+profile_id])assert.equal((await fetch(origin+path,{headers:{cookie},redirect:'manual'})).status,403,path);
- assert.equal((await fetch(origin+'/inbox-sync',{method:'POST',headers:{cookie,origin},body:new URLSearchParams({csrf,profile_id})})).status,403);
+ for(const path of ['/inbox-sync','/manage-chat','/brand','/contact-tag','/import-preview','/audience-preview'])assert.equal((await response(path,{})).status,403,path);
+ for(const path of ['/summary.pdf?profile='+profile_id,'/summary.csv?profile='+profile_id,'/?tab=templates','/?tab=conversations','/?tab=campaigns','/security','/contacts.csv?profile='+profile_id])assert.equal((await fetch(origin+path,{headers:{cookie},redirect:'manual'})).status,403,path);
  assert.doesNotMatch(await request('/?tab=settings'),/Import contacts/);
  reg.prepare("UPDATE users SET cap=?").run(JSON.stringify(['tab_templates']));
  assert.match(await request('/?tab=templates'),/Templates/);

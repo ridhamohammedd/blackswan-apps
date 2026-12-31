@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as temp:
   account=dict(username='testowner',password=secrets.token_hex(20),remember='on')
   call('/setup',**account);call('/clients')
   call('/add-client',name='Synthetic Studio');call('/')
-  with sqlite3.connect(profiles) as db:cid=db.execute('select id from profiles').fetchone()[0]
+  with sqlite3.connect(profiles) as db:cid=db.execute("select id from profiles where name='Synthetic Studio'").fetchone()[0]
   call('/configure',profile_id=cid,version='v24.0',sender='123456',waba='567890',token=secrets.token_hex(24),limit=250)
   call('/create-user',name='Staff',username='staff',password=secrets.token_hex(18),role='employee',cap='monitor',client_id=cid)
   stop();cookie=csrf=''
@@ -68,14 +68,21 @@ with tempfile.TemporaryDirectory() as temp:
   assert 'Save recovery codes' in call('/factor',challenge=challenge(page),otp=code(secret_of(page)))
   stop()
   launch(kit/'server',True);call('/resume')
-  assert 'Synthetic Studio' in call('/') and 'Update Center' in call('/updates')
+  landing=call('/')
+  if len(before['profiles'])>1:
+   assert 'Synthetic Studio' in call('/clients')
+   call('/switch-client',client=cid)
+   landing=call('/')
+  assert 'Synthetic Studio' in landing and 'Update Center' in call('/updates')
   stop()
   if has_updates:
    with sqlite3.connect(profiles) as db:
     assert db.execute('select operation,version from desktop_events').fetchall()==[('withdraw','5.6.0')]
     assert db.execute('select label,version from desktop_fleet').fetchall()==[('test PC','5.6.0')]
    print('PASS prior Update Center grant, release history and device record')
-  assert capture()==before and key==(d/'credential.key').read_bytes()
+  after=capture()
+  for name in before:assert after[name]==before[name],name
+  assert key==(d/'credential.key').read_bytes()
   print('PASS Team',('5.6.3' if has_updates else '5.5'),'to 5.6.5 synthetic hosted data, access, sender secret, opt-outs, campaign, messages and remembered session after mandatory enrollment')
  finally:
   if proc.poll() is None:stop()
