@@ -256,7 +256,23 @@ function quota(uid,client,token,request,charge=false,action='batch'){
  if(charge)return {chargeRow:run('INSERT INTO charges VALUES(?,?,?,?)',uid,client,now,rate).lastInsertRowid};
 }
 const stamp=t=>t?new Date(t).toISOString().slice(0,16).replace('T',' ')+' UTC':'—';
-function center(s){
+function securityNotifications(uid,button,expanded){
+ const items=rows("SELECT a.rowid AS rid, a.action, a.time, EXISTS(SELECT 1 FROM notice_reads r WHERE r.uid=? AND r.event=a.rowid) AS seen FROM audit a WHERE action IN ('sign-in','login-failed','backup-failed','session-revoked','verification-failed','desktop-rejected','worker-failed','schedule-paused','schedule-review','alert-failed') AND rowid NOT IN (SELECT event FROM dismissed WHERE uid=?) ORDER BY rowid DESC LIMIT 30",uid,uid);
+ const unread=items.filter(item=>!item.seen).length;
+ const labels={'sign-in':'Sign-in','login-failed':'Sign-in failed','backup-failed':'Backup failed',
+   'session-revoked':'Session revoked','verification-failed':'Verification failed','desktop-rejected':'Desktop rejected',
+   'worker-failed':'Worker failed','schedule-paused':'Schedule paused','schedule-review':'Schedule needs review','alert-failed':'Alert failed'};
+ return `<details id="security-notifications"${expanded?' open':''}>
+   <summary><span class="bell">${icon('bell')}</span><span>Security notifications</span>
+   <span class="alert-count${unread?' has-unread':''}">${unread?unread+' unread':(items.length?'All read':'None')}</span></summary>
+   ${items.length?`<ul aria-label="Recent security notifications" tabindex="0">${items.map(x=>`
+     <li><div><strong>${esc(labels[x.action]||x.action)}</strong>
+       <small>${stamp(x.time)} &middot; ${x.seen?'Read':'Unread'}</small></div>
+       <div class="alert-actions">${x.seen?'':button('readNotice',x.rid,'Mark read')}${button('dismiss',x.rid,'Dismiss')}</div>
+     </li>`).join('')}</ul>`:'<p>No recent notifications</p>'}
+ </details>`;
+}
+function center(s,expandNotifications=false){
  const button=(op,id,label,extra='')=>form(s,'/security','<input type="hidden" name="op" value="'+op+'"><input type="hidden" name="id" value="'+id+'">'+extra,label);
  const users=rows('SELECT * FROM users ORDER BY username'),devices=rows("SELECT * FROM devices WHERE state!='revoked' ORDER BY state DESC,stamp DESC");
  const active=rows('SELECT * FROM sessions WHERE expiry>? ORDER BY seen DESC',Date.now());
@@ -302,7 +318,7 @@ function center(s){
  <section><h2>Dispatch review</h2><small>Reconcile with the provider and campaign records first. Acknowledging never retries a send, changes a charge or resumes a schedule.</small>
  ${rows("SELECT * FROM dispatch_log WHERE state IN ('preparing','review') ORDER BY stamp").map(r=>'<article>'+esc(r.client)+' · '+esc(r.kind)+' · '+stamp(r.stamp)+' · '+esc(r.ref)+' · '+(r.state==='preparing'?'Interrupted before dispatch. No committed charge.':'Provider outcome requires review. Estimated attempt retained.')+button('reviewDispatch',0,'Acknowledge review','<input type="hidden" name="ref" value="'+esc(r.ref)+'"><input name="confirm" placeholder="Type REVIEWED" required>')+'</article>').join('')||'<p>No interrupted dispatches.</p>'}</section>
  <section><h2>Active sessions</h2>${rows('SELECT * FROM sessions WHERE expiry>? ORDER BY seen DESC',Date.now()).map(x=>'<article>'+account(x.user_id)+' · Last seen '+stamp(x.seen)+(x.token===s.token?' · Current':button('closeSession',0,'Sign out this session','<input type="hidden" name="ref" value="'+sessionRef(x.token)+'">'))+'</article>').join('')}</section>
- <section><h2>Security notifications</h2>${rows("SELECT rowid AS rid,action,time FROM audit WHERE action IN ('sign-in','login-failed','backup-failed','session-revoked','verification-failed','desktop-rejected','worker-failed','schedule-paused','schedule-review','alert-failed') AND rowid NOT IN (SELECT event FROM dismissed WHERE uid=?) ORDER BY rowid DESC LIMIT 30",s.user.id).map(x=>'<article>'+esc(x.action)+' · '+stamp(x.time)+(one('SELECT 1 FROM notice_reads WHERE uid=? AND event=?',s.user.id,x.rid)?' · Read':button('readNotice',x.rid,'Mark read'))+button('dismiss',x.rid,'Dismiss')+'</article>').join('')||'No new alerts'}</section>
+ ${securityNotifications(s.user.id,button,expandNotifications)}
  <section><h2>Emergency controls</h2><p>${setting('halt')||setting('maintenance')?'Sending paused':publicUrl&&!limit('rate')?'Live sends blocked until you set a rate':'Sending enabled'} · ${setting('maintenance')?'Owner access only':'Normal access'}</p>
  <p>Pausing stops new attempts. An in-flight request may finish. Maintenance signs out staff and stops sending. Incoming webhooks remain active.</p>
  ${mode('halt','Pause all sends','Enable sends')}${mode('maintenance','Start maintenance','End maintenance')}${button('all',0,'Sign out everyone, including me')}</section>
@@ -547,6 +563,7 @@ html.entry{background:#fff}.entry body{background:#fff}.entry .surface{backgroun
 @media(max-width:490px){.pair{grid-template-columns:minmax(0,1fr);gap:0}.brand{font-size:19px}.metrics small{font-size:9px}.login-panel{padding:22px}.btn,button{padding:9px}.card .heading{gap:6px}.state,.pill{font-size:10px}.reply{flex-wrap:wrap}}
 `;
 const icons={
+ bell:'M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8M10 20a2.5 2.5 0 0 0 4 0',
  campaigns:'M3 10v4l12 5V5L3 10ZM6 15l1 6h4l-2-5M19 9a4 4 0 0 1 0 6',
  templates:'M5 3h10l4 4v14H5z M14 3v5h5M9 12h6M9 16h4',
  conversations:'M20 11a8 8 0 0 1-12 7l-5 2 1.5-5A8 8 0 1 1 20 11ZM9 11h.1m3 0h.1m3 0h.1',
@@ -643,6 +660,27 @@ body [aria-busy=true] button{cursor:progress}
  body:has(#reports) :is(td,th){padding:5px;min-width:0;font-size:10pt}
  body:has(#reports),body:has(#reports) *{background:white!important;color:black!important;box-shadow:none!important}
 }
+
+#security-notifications{margin:0 0 18px;padding:0;min-width:0;scroll-margin-top:6rem;border:1px solid var(--line);border-radius:18px;background:var(--panel);color:var(--ink);box-shadow:0 3px 12px #10182808;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+#security-notifications summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:12px;list-style:none;cursor:pointer;width:100%;padding:16px 18px;margin:0;border:0;border-radius:0;background:transparent;color:inherit;text-align:left;font-size:16px;line-height:1.3;font-weight:600;letter-spacing:-.02em}
+#security-notifications summary::-webkit-details-marker{display:none}
+#security-notifications summary::after{content:"";width:7px;height:7px;margin:0 4px 4px;border:solid var(--muted);border-width:0 1.8px 1.8px 0;transform:rotate(45deg)}
+#security-notifications[open] summary::after{transform:rotate(225deg);margin-top:6px}
+#security-notifications .bell{display:grid;place-items:center;width:34px;height:34px;border-radius:11px;background:#f5ac2924;color:var(--gold)}
+#security-notifications .alert-count{white-space:nowrap;font-size:12px;color:var(--muted);letter-spacing:0}
+#security-notifications .has-unread{color:var(--gold);background:#f5ac2924;padding:5px 10px;border-radius:20px}
+#security-notifications ul{list-style:none;max-height:min(320px,45vh);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:0 18px}
+#security-notifications li{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;padding:14px 0;border-top:1px solid var(--line);font-size:14px}
+#security-notifications strong{font-weight:600}
+#security-notifications small,#security-notifications p{font-size:12px;color:var(--muted);margin:4px 0 0;font-variant-numeric:tabular-nums}
+#security-notifications p{padding:0 18px 18px}
+#security-notifications .alert-actions{display:flex;gap:6px;flex-wrap:wrap}
+#security-notifications form{display:block;margin:0;padding:0}
+#security-notifications button{min-height:32px;margin:0;padding:6px 11px;border:0;border-radius:20px;font-size:13px;font-weight:500;line-height:1.3;color:var(--gold);background:#f5ac291c;box-shadow:none}
+#security-notifications form:last-child button{color:var(--muted);background:#8996a91c}
+#security-notifications button:hover,#security-notifications summary:hover{background:#8996a92b}
+#security-notifications :focus-visible{outline:2px solid var(--gold);outline-offset:-3px}
+@media(max-width:480px){#security-notifications summary{padding:14px 12px;gap:8px;font-size:15px;grid-template-columns:1fr auto auto}#security-notifications .bell{display:none}}
 </style>
  ${s?'<meta name="access-epoch" content="'+epoch(s)+'"><meta name="bs-csrf" content="'+s.csrf+'">':''}</head><body>${reveal?'<div class="surface">':''}${header}${s?'<div id="connection" hidden class="notice wrap" role="status"><span></span><button>Refresh</button><button>Dismiss</button></div>':''}<main class="${s?'wrap':'login'}">${msg?'<p role="status" class="notice">'+esc(msg)+'</p>':''}${content}</main>${reveal?'</div>':''}${s?'<script src="/ui.js"></script>':''}</body></html>`;
 }
@@ -1271,7 +1309,9 @@ const server=http.createServer(async(req,res)=>{
    if(s.user.temporary&&!['/logout','/password','/presence'].includes(route))return res.writeHead(403).end();
    if(route==='/security'){
     if(!owner(s))return res.writeHead(403).end();
-    destination='/security';securityAction(s,data);return redirect(res,destination);
+    destination='/security';securityAction(s,data);
+    if(['readNotice','dismiss'].includes(data.get('op')))destination='/security?notifications=open#security-notifications';
+    return redirect(res,destination);
    }
    if(route==='/presence'){if(data.get('epoch')&&data.get('epoch')!==epoch(s))return res.writeHead(409).end();presence(s,val(data,'active')==='1');return res.writeHead(204).end();}
    if(accountPaths.has(route)){
@@ -1391,7 +1431,7 @@ const server=http.createServer(async(req,res)=>{
   if(s.notice&&['/','/choose','/clients','/profile','/team','/history','/settings','/security'].includes(route))notice(s,null);
   if(s.user.temporary&&route!=='/profile')return redirect(res,'/profile');
   if(!s.user.temporary&&Object.hasOwn(tabsAccess,route.slice(1))&&!hasTab(s,route.slice(1)))return res.writeHead(403).end('Permission required.');
-  if(route==='/security')return owner(s)?html(res,layout('Security Center',center(s),s,s.notice,'security')):res.writeHead(403).end();
+  if(route==='/security')return owner(s)?html(res,layout('Security Center',center(s,url.searchParams.get('notifications')==='open'),s,s.notice,'security')):res.writeHead(403).end();
   if(route==='/profile')return html(res,layout('Profile',profilePage(s),s,s.notice||(s.user.temporary?'Change your temporary password to activate this account.':'')));
   if(route==='/team')return html(res,layout('Team',teamPage(s),s,s.notice));
   if(route==='/history')return html(res,layout('History',historyPage(s,url.searchParams),s,s.notice));

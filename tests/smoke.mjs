@@ -44,6 +44,27 @@ try {
  assert.doesNotMatch(await request('/?tab=campaigns'),/Import contacts/);
  const epoch=(await request('/?tab=settings')).match(/name="access-epoch" content="([^"]+)"/)[1];
  const response=(route,data)=>fetch(origin+route,{headers:{cookie,origin},redirect:'manual',method:'POST',body:new URLSearchParams({csrf,profile_id,...data})});
+ const panel=html=>html.match(/<details id="security-notifications"[^>]*>[\s\S]*?<\/details>/)[0];
+ const alerts=reg.prepare('INSERT INTO audit(action,time) VALUES(?,?)');
+ for(let n=0;n<31;n++)alerts.run('sign-in',Date.now());
+ const alertId=alerts.run('backup-failed',Date.now()).lastInsertRowid;
+ const initialPanel=panel(await request('/security'));
+ assert.match(initialPanel,/^<details id="security-notifications"><summary>|^<details id="security-notifications">\s+<summary>/);
+ assert.equal(initialPanel.match(/<li>/g).length,30);
+ assert.match(initialPanel,/30 unread/);
+ assert.match(initialPanel,/Backup failed/);
+ for(const op of ['readNotice','dismiss']){
+   const result=await response('/security',{op,id:alertId});
+   assert.equal(result.headers.get('location'),'/security?notifications=open#security-notifications');
+   const opened=panel(await request('/security?notifications=open'));
+   assert.match(opened,/^<details id="security-notifications" open>/);
+   if(op==='readNotice'){
+     assert.match(opened,/29 unread/);
+     assert.match(opened.split('</li>')[0],/UTC &middot; Read/);
+     assert.doesNotMatch(opened.split('</li>')[0],/Mark read/);
+   }else assert.doesNotMatch(opened,/Backup failed/);
+ }
+ console.log('PASS security dropdown, 30 recent alerts, unread badge, mark read and dismiss');
  assert.equal((await response('/presence',{epoch})).status,204);
  assert.equal((await response('/brand',{access_epoch:'obsolete',accent:'#336699'})).status,409);
  await post('/brand',{accent:'#336699',access_epoch:epoch});
