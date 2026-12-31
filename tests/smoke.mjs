@@ -116,6 +116,49 @@ try {
  }
  console.log('PASS Arabic, names, batch history and exclusions, inbox revision and stale requests');
  assert.match(await request('/security'),/Management Suite/);
+ await post('/import',{filename:'PrivateAudience.xlsx',phones:'07701234569\n07701234570\n07701234571'});
+ const role=(name,cap)=>reg.prepare('UPDATE users SET role=?,cap=?,clients=?').run(name,JSON.stringify(cap),JSON.stringify([profile_id]));
+ const access=['navigation563','tab_campaigns','tab_settings','send'];
+ const campaignPage='/?tab=campaigns', wavePage=campaignPage+'&settings='+campaign;
+ assert.match(await request(campaignPage),/PrivateAudience.xlsx/);
+ role('admin',access);
+ assert.match(await request(wavePage),/PrivateAudience.xlsx/);
+ assert.match(await request(wavePage),/A \+ B/);
+ assert.equal(JSON.parse(await post('/audience-preview',{source:'PrivateAudience.xlsx'})).eligible,3);
+ await post('/import',{filename:'CountFixture.xlsx',phones:Array.from({length:200},(_,n)=>String(7702000000+n).padStart(11,'0')).join('\n')});
+ role('employee',['navigation563','tab_campaigns','monitor']);
+ assert.doesNotMatch(await request(campaignPage),/Number of recipients|PrivateAudience|CountFixture/);
+ assert.equal((await fetch(origin+'/create',{method:'POST',headers:{cookie,origin},body:new URLSearchParams({csrf,profile_id,audience:1})})).status,403);
+ role('employee',access);
+ for(const page of [campaignPage,wavePage+'&source=PrivateAudience.xlsx']){
+   const html=await request(page);
+   assert.match(html,/Number of recipients<input name="audience" type="number" value="" min="1"/);
+   assert.doesNotMatch(html,/PrivateAudience|Customer lists|across all lists|A \+ B|name="(?:source|order|move_pending|expected|exclude_prior)"|id="(?:batch-preview|preview-counts|wave-available)"|use 0 for all/i);
+ }
+ assert.doesNotMatch(await request('/?tab=settings'),/PrivateAudience|Customer lists/);
+ const status=async(path,params)=>(await fetch(origin+path,{method:'POST',redirect:'manual',headers:{cookie,origin},body:new URLSearchParams([['csrf',csrf],['profile_id',profile_id],...params])})).status;
+ assert.equal(await status('/audience-preview',[['source','A']]),403);
+ for(const path of ['/create','/queue-wave']){
+   for(const key of ['source','exclude_source','tag','order','move_pending','expected','exclude_prior'])
+     assert.equal(await status(path,[['audience','1'],[key,'A']]),403);
+   for(const n of ['','0','-1','1.5','1e3','999999999999999999999'])
+     assert.equal(await status(path,[['audience',n]]),400);
+   assert.equal(await status(path,[['audience','1'],['audience','0']]),400);
+ }
+ const staff={label:'Staff',template:'hello',lang:'ar'};
+ await post('/create',{...staff,audience:204});
+ assert.equal(ws.prepare("SELECT count(*) n FROM campaigns WHERE label='Staff'").get().n,0);
+ await post('/create',{...staff,audience:2});
+ const wave=ws.prepare("SELECT w.* FROM waves w JOIN campaigns c ON c.id=w.campaign WHERE c.label='Staff'").get();
+ const waveInput={id:wave.campaign,previous:wave.token,from_settings:1};
+ await post('/queue-wave',{...waveInput,audience:202});
+ assert.equal(ws.prepare('SELECT count(*) n FROM waves WHERE campaign=?').get(wave.campaign).n,1);
+ await post('/queue-wave',{...waveInput,audience:1});
+ assert.deepEqual(ws.prepare('SELECT phone,wave FROM jobs WHERE campaign=? ORDER BY phone').all(wave.campaign).map(j=>[j.phone.slice(-2),j.wave]),[['69',1],['70',1],['71',2]]);
+ await post('/create',{...staff,label:'Two hundred',audience:200});
+ const queued=ws.prepare("SELECT count(DISTINCT phone) n FROM jobs JOIN campaigns ON campaigns.id=jobs.campaign WHERE label='Two hundred' AND status='pending' AND attempted IS NULL").get();
+ assert.equal(queued.n,200);
+ console.log('PASS owner/admin list visibility, employee count-only campaigns and waves, preview denial, exact counts and exclusions');
  reg.prepare("UPDATE users SET role='employee',cap=?,clients=?").run(JSON.stringify(['tab_clients','tab_profile','tab_settings']),JSON.stringify([profile_id]));
  for(const path of ['/?tab=templates','/?tab=conversations','/?tab=campaigns','/security','/contacts.csv?profile='+profile_id])assert.equal((await fetch(origin+path,{headers:{cookie},redirect:'manual'})).status,403,path);
  assert.equal((await fetch(origin+'/inbox-sync',{method:'POST',headers:{cookie,origin},body:new URLSearchParams({csrf,profile_id})})).status,403);
