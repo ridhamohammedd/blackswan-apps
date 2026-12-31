@@ -59,3 +59,8 @@ Windows changes | embedded server/app.mjs, desktop/Desktop.cs and installer/Setu
 - Campaigns now shows batch history with creator, current membership, acceptance and delivery. Legacy creator unavailable.
 - Visible inbox polls for changes every five seconds. Pending template checks now also run on entry and focus with bounded waits. Preserve drafts.
 - Employee presets use existing permissions. Samer employee targets the accessible workspace named samer. See docs/SERVER_HANDOFF_7.txt.
+
+## 31 December 2026 | Employee audience privacy (review only)
+Only admins and owners can select lists or view source data and audience previews.
+Employees with sending permission enter a positive count for new campaigns and waves.
+The server enforces the count and prior exclusions. See docs/EMPLOYEE_AUDIENCE.txt.

@@ -1,0 +1,30 @@
+BlackSwan | Employee audience privacy | Hosted UI and server review
+Base PR #8 ee42b7e350201c87b176acc94bc4976c961a658e on cead685d.
+Local reconstruction fa593e5 matched all five PR diff blob prefixes.
+Review only. No deployment, live data, real sends, schema, credential or Windows changes.
+
+server/app.mjs restricts audience preview to admin and owner. Employee create and
+queue-wave accept only ordinary campaign fields and one positive recipient count.
+server/dashboard.mjs omits list controls, totals, preview data and wave source
+metadata from staff HTML. Queuing uses the current client's eligible pool in
+import order, excludes prior campaigns as in the checked default, and rolls
+back on shortage. Campaign metrics and existing manual send confirmation remain.
+No new permission grants. Existing campaign and batch titles remain visible.
+
+tests/smoke.mjs covers admin and owner visibility, send and monitor roles,
+direct preview, forged filters, invalid counts, shortage rollback, duplicate
+protection and queueing 200 distinct synthetic recipients without sending.
+Node 24.24.0 syntax checks and smoke assertions passed via in-memory request
+transport to the real handler with temporary SQLite databases. Standard
+node tests/smoke.mjs blocked by loopback EACCES. Repeat normally and in WebView2.
+
+Before release
+Verify deployed hosted-pr8-r4 hashes and compare #6 patches 04/05 first.
+Port only the focused commit to the verified tree. Do not replace R4 with PR #8.
+R4 controls shown in the owner's screenshot are absent from PR #8. Cover its
+list IDs, list counts, exclusions, tag and follow-up selectors, contact directory,
+preflight, schedules, history, exports and equivalent endpoints. Retain required
+template fields and staff session/revision safeguards when mapping the allowlist.
+Verify no list metadata in HTML, JSON, hidden inputs or errors for employees.
+Repeat isolated tests with R4 and obtain independent review and owner release approval.
+Rollback by reverting the reviewed change on the verified base. No migration.
