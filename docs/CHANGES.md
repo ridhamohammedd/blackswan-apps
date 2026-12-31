@@ -152,3 +152,8 @@ Restrict undated approvals to pending submissions without a clock and invalidate
 events, including on legacy drafts. Block automatic replies on undated taps. Test
 Graph v24.0 mock routes and ordering. Wait for background counts before intercepting
 campaign preview requests in the browser test. No Windows or trust changes.
+
+## 31 December 2026 | Security Center notifications
+Owner alerts now open in a compact, scrollable disclosure. The badge counts
+unread items in the latest 30 non-dismissed entries. Read and dismiss actions
+return to the expanded panel. No changes to permissions or stored alert state.
