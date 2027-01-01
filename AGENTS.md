@@ -9,3 +9,13 @@ Record each change in docs/CHANGES.md. Produce a reviewed commit or patch and a 
 
 ## Collaboration from the 5.6.5 production baseline
 Start with docs/CURRENT_STATE.md, TEAM_ROLES, ARCHITECTURE and DEVELOPMENT_WORKFLOW in docs/. Those supersede historical version and workflow assumptions. RIDHA-APP and BLACKSWAN-APP handle presentation, desktop and installer. RIDHA-SERVER and BLACKSWAN-SERVER coordinate backend, data, security, deployment and integration. Check current hashes and overlapping work. Classify app, hosted UI, server or shared work. Define shared contracts in issues and exchange focused PRs into develop. Use independent peer review, tests and owner approval before release. No automatic deployments. Do not rebuild Windows for hosted UI-only changes. Never assume sessions share state.
+
+
+## BlackSwan app development across PCs
+
+For each new BlackSwan coding session, before editing, and whenever the user switches computers, automatically synchronize app source with the private repository ridhamohammedd/blackswan-whatsapp-marketing. Use feature/app/pc-sync as the shared app checkpoint. Verify the actual hostname and active worktree. If the user names a different PC, do not modify the connected one. Do not run background polling.
+
+1. Check Git status, origin, current branch, latest GitHub checkpoint, recent server handoffs and overlapping PRs. Prefer git fetch origin feature/app/pc-sync and compare the fetched commit with HEAD. On a clean tracking branch with matching history use git merge --ff-only FETCH_HEAD. Never auto-merge divergent work, reset, force push, discard, stash or overwrite local changes. Protect other branches and worktrees. Keep server releases separate from app checkpoints.
+2. When local Git cannot reach GitHub, read the exact checkpoint through the GitHub connector and compare file hashes. Use a fresh isolated copy for differing histories. A reconstructed checkout can have identical files but unrelated commit IDs. Never push reconstructed history. If sync cannot be verified, say so before dependent edits.
+3. At the end of app changes, review the focused diff and run one consolidated relevant check. Automatically publish reviewed project source, tests and documentation for this task to the private app checkpoint using only the verified ridha-blackswan-app identity. Recheck the remote base first. Preserve any concurrent changes. Confirm the resulting remote revision and report any unsynced work. Keep separate feature PRs for integration. Never auto-merge a PR or deploy.
+4. Never sync secrets, credentials, signing keys, customer data, databases, logs, local settings, installers, temporary files or unrelated edits. Do not bulk-stage the workspace. Keep updates brief.
